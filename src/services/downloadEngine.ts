@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DownloadItem, FileCategory } from '../types/browser';
 import { getAndroidBridge, isAndroidNativeBridgeAvailable } from './androidBridge';
 import { inspectDownloadedMediaBytes } from './mediaBinaryInspector';
-import { authFetch } from './privateAuth';
 import { uint8ArrayToBase64, type ParsedSvgaMovie } from './svgaEncoder';
 import { categorizeFromUrlOrFilename, getDownloadEndpointUrl } from './urlUtils';
+import { authFetch } from './privateAuth';
 
 const STORAGE_KEY = 'ubdm_downloads_v1';
 

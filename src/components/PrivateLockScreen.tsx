@@ -1,12 +1,17 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
-import { submitPasscodeUnlock } from '../services/privateAuth';
+import { Eye, EyeOff, Loader2, Lock, ShieldCheck } from 'lucide-react';
+import {
+  unlockWithPasscode,
+  type AuthRole,
+  type LockMode,
+} from '../services/privateAuth';
 
 interface PrivateLockScreenProps {
-  onUnlocked: () => void;
+  mode: LockMode;
+  onUnlocked: (mode: LockMode, role?: AuthRole) => void;
 }
 
-export function PrivateLockScreen({ onUnlocked }: PrivateLockScreenProps) {
+export function PrivateLockScreen({ mode, onUnlocked }: PrivateLockScreenProps) {
   const [passcode, setPasscode] = useState('');
   const [showPasscode, setShowPasscode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -14,73 +19,69 @@ export function PrivateLockScreen({ onUnlocked }: PrivateLockScreenProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
     setError(null);
 
     const trimmed = passcode.trim();
     if (!trimmed) {
-      setError('Enter your password.');
+      setError('প্রবেশ করতে আপনার পাসওয়ার্ড লিখুন।');
       return;
     }
 
     setSubmitting(true);
-    try {
-      const outcome = await submitPasscodeUnlock(trimmed);
-      if (!outcome.ok) {
-        setError(outcome.error || 'Incorrect password. Access denied.');
-        return;
-      }
-      onUnlocked();
-    } catch {
-      setError('Connection error. Please try again.');
-    } finally {
-      setSubmitting(false);
+    const res = await unlockWithPasscode(trimmed);
+    setSubmitting(false);
+    if (!res.ok) {
+      setError('ভুল পাসওয়ার্ড। আবার চেষ্টা করুন।');
+      return;
     }
+    setPasscode('');
+    onUnlocked(res.mode || mode, res.role || 'admin');
   };
 
   return (
     <div className="min-h-dvh w-full bg-slate-950 text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl p-6 sm:p-7 space-y-6">
-        <div className="flex flex-col items-center text-center space-y-3">
-          <img
-            src="/assets/aistudio/file_0000000034fc8208ae44a8d8764b1d87_2e94becc.png"
-            alt="Live Digital BD"
-            className="w-16 h-16 rounded-2xl object-contain bg-white border border-slate-700 p-1 shadow-md"
-          />
+      <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-800 shadow-2xl overflow-hidden">
+        <div className="px-6 pt-8 pb-5 text-center space-y-3 border-b border-slate-800/80">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-slate-950 border border-slate-700 flex items-center justify-center shadow-inner">
+            <img
+              src="/assets/aistudio/file_0000000034fc8208ae44a8d8764b1d87_2e94becc.png"
+              alt="Live Digital BD"
+              className="w-10 h-10 rounded-xl object-contain"
+            />
+          </div>
           <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-blue-400">
+              <Lock className="w-3.5 h-3.5" />
+              <span>Private Access</span>
+            </div>
             <h1 className="text-xl font-bold tracking-tight text-white">Live Digital BD</h1>
-            <p className="text-xs text-slate-400">
-              Enter password to continue.
+            <p className="text-xs text-slate-400 leading-relaxed">
+              প্রবেশ করতে প্রতিবার পাসওয়ার্ড দিন।
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="private-passcode" className="block text-xs font-medium text-slate-300">
+            <label htmlFor="lock-passcode-input" className="block text-xs font-medium text-slate-300">
               Password
             </label>
-            <div className="relative flex items-center">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+            <div className="relative">
               <input
-                id="private-passcode"
+                id="lock-passcode-input"
                 type={showPasscode ? 'text' : 'password'}
-                inputMode="text"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                autoComplete="current-password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="Enter password"
+                autoComplete="off"
                 autoFocus
-                className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-slate-950 border border-slate-700 focus:border-blue-500 text-sm text-white placeholder:text-slate-500 focus:outline-none tracking-wide"
+                placeholder="Enter password"
+                className="w-full min-h-[46px] pl-3.5 pr-11 rounded-xl bg-slate-950 border border-slate-700 focus:border-blue-500 focus:outline-none text-sm text-white placeholder:text-slate-500"
               />
               <button
                 type="button"
                 onClick={() => setShowPasscode((v) => !v)}
                 aria-label={showPasscode ? 'Hide password' : 'Show password'}
-                className="absolute right-2.5 min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-200 transition-colors"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-white transition-colors"
               >
                 {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -90,7 +91,7 @@ export function PrivateLockScreen({ onUnlocked }: PrivateLockScreenProps) {
           {error && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-rose-950/60 border border-rose-900/70 text-xs text-rose-200"
+              className="rounded-xl bg-rose-950/60 border border-rose-800/70 px-3.5 py-2.5 text-xs text-rose-200 leading-relaxed"
             >
               {error}
             </div>
@@ -99,18 +100,26 @@ export function PrivateLockScreen({ onUnlocked }: PrivateLockScreenProps) {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-sm font-semibold text-white transition-colors"
+            className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
           >
-            {submitting ? 'Checking...' : 'Login'}
+            {submitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Unlocking...</span>
+              </>
+            ) : (
+              <>
+                <Lock className="w-4 h-4" />
+                <span>Unlock</span>
+              </>
+            )}
           </button>
-        </form>
 
-        <div className="flex items-start gap-2 rounded-xl bg-slate-950/70 border border-slate-800 px-3.5 py-2.5 text-[11px] text-slate-400">
-          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-          <span>
-            Stays unlocked for 24 hours on this device after login.
-          </span>
-        </div>
+          <div className="pt-2 flex items-start gap-2 text-[11px] text-slate-500 leading-relaxed">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+            <span>Protected session — password is required every time you open the app.</span>
+          </div>
+        </form>
       </div>
     </div>
   );

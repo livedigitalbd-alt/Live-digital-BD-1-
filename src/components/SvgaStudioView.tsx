@@ -7,9 +7,11 @@ import {
   Film,
   Globe,
   Image as ImageIcon,
+  Music,
   Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { PageInspectionResult } from '../types/browser';
 import {
@@ -17,7 +19,6 @@ import {
   sanitizeSvgaFilename,
   type ParsedSvgaMovie,
 } from '../services/svgaEncoder';
-import { authFetch } from '../services/privateAuth';
 import {
   convertBlobToSvga,
   convertRemoteUrlToSvga,
@@ -28,6 +29,7 @@ import {
   type SvgaSizePreset,
 } from '../services/svgaMediaExtractor';
 import { formatBytes, formatMediaTypeLabel, getSafeImageSrc, parseOmniboxInput } from '../services/urlUtils';
+import { authFetch } from '../services/privateAuth';
 import { SvgaCanvasPlayer } from './SvgaCanvasPlayer';
 
 interface SvgaStudioViewProps {
@@ -37,6 +39,7 @@ interface SvgaStudioViewProps {
     sourceUrl?: string;
     movie: ParsedSvgaMovie;
   }) => { started: boolean; message?: string };
+  allowUrlMode?: boolean;
 }
 
 interface StudioCandidate {
@@ -49,7 +52,7 @@ interface StudioCandidate {
   previewUrl?: string;
 }
 
-export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
+export function SvgaStudioView({ onSaveSvga, allowUrlMode = true }: SvgaStudioViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [sourceMode, setSourceMode] = useState<'file' | 'url'>('file');
@@ -69,6 +72,8 @@ export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
   const [qualityPreset, setQualityPreset] = useState<SvgaQualityPreset>('balanced');
   const [frameFormat, setFrameFormat] = useState<SvgaFrameFormat>('auto');
   const [includeAudio, setIncludeAudio] = useState(true);
+  const [customAudioFile, setCustomAudioFile] = useState<File | null>(null);
+  const customAudioInputRef = useRef<HTMLInputElement | null>(null);
 
   const [converting, setConverting] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -237,6 +242,7 @@ export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
       qualityPreset,
       frameFormat,
       includeAudio,
+      customAudioBlob: customAudioFile || undefined,
       onProgress: (pct: number, st: string) => {
         setProgress(pct);
         setStage(st);
@@ -284,42 +290,46 @@ export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
             <span>SVGA Studio</span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-            Convert any local video, GIF, WebP, PNG, JPG, SVG, or product URL into a genuine SVGA 2.0 binary file.
+            {allowUrlMode
+              ? 'Convert any local video, GIF, WebP, PNG, JPG, SVG, or product URL into a genuine SVGA 2.0 binary file.'
+              : 'Convert any local video, GIF, WebP, PNG, JPG, or SVG from your device into a genuine SVGA 2.0 binary file.'}
           </p>
         </div>
 
-        <div className="flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 self-start sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setSourceMode('file')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              sourceMode === 'file'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <FileUp className="w-3.5 h-3.5" />
-            <span>Local File</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSourceMode('url')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              sourceMode === 'url'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>From URL</span>
-          </button>
-        </div>
+        {allowUrlMode && (
+          <div className="flex items-center p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 self-start sm:self-auto">
+            <button
+              type="button"
+              onClick={() => setSourceMode('file')}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                sourceMode === 'file'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              <span>Local File</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSourceMode('url')}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                sourceMode === 'url'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>From URL</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: Input + Export Settings */}
         <div className="lg:col-span-7 space-y-5">
-          {sourceMode === 'file' ? (
+          {sourceMode === 'file' || !allowUrlMode ? (
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
               <input
                 ref={fileInputRef}
@@ -621,7 +631,7 @@ export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
               </div>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <label className="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 cursor-pointer text-xs">
                 <input
                   type="checkbox"
@@ -631,12 +641,46 @@ export function SvgaStudioView({ onSaveSvga }: SvgaStudioViewProps) {
                   className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                 />
                 <span className="text-slate-700 dark:text-slate-300">
-                  Embed original video audio inside the .svga file (plays with preview)
+                  Embed MP3 audio inside the .svga file (uses pure raw-MPEG frames for universal playback)
                 </span>
               </label>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
-                Tip: If a gift upload site shows a blank preview with sound enabled, uncheck audio (some sites require Howler.js to render SVGA files with sound).
-              </p>
+
+              {includeAudio && sourceMode === 'file' && (
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={customAudioInputRef}
+                    type="file"
+                    accept="audio/*,.mp3,.wav,.m4a,.ogg,.aac"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) setCustomAudioFile(f);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={converting}
+                    onClick={() => customAudioInputRef.current?.click()}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 hover:border-indigo-500 text-xs text-slate-700 dark:text-slate-300 inline-flex items-center justify-center gap-2 transition-colors truncate"
+                  >
+                    <Music className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                    <span className="truncate">
+                      {customAudioFile ? `Custom Sound: ${customAudioFile.name}` : 'Optional: Add Custom Music (.mp3 / .wav / .m4a)'}
+                    </span>
+                  </button>
+                  {customAudioFile && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomAudioFile(null)}
+                      aria-label="Remove custom sound"
+                      className="min-h-[40px] min-w-[40px] rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {converting && (

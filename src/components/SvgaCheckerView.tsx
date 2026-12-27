@@ -8,6 +8,8 @@ import {
   Globe,
   Layers,
   Music,
+  Pause,
+  Play,
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
@@ -17,8 +19,8 @@ import {
   type ParsedSvgaMovie,
   type SvgaCheckReport,
 } from '../services/svgaEncoder';
-import { authFetch } from '../services/privateAuth';
 import { formatBytes, parseOmniboxInput } from '../services/urlUtils';
+import { authFetch } from '../services/privateAuth';
 import { SvgaCanvasPlayer } from './SvgaCanvasPlayer';
 
 interface SvgaCheckerViewProps {
@@ -28,6 +30,7 @@ interface SvgaCheckerViewProps {
     sourceUrl?: string;
     movie: ParsedSvgaMovie;
   }) => { started: boolean; message?: string };
+  allowUrlMode?: boolean;
 }
 
 interface CheckedFileState {
@@ -48,7 +51,7 @@ interface AssetPreviewEntry {
   previewUrl?: string;
 }
 
-export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps) {
+export function SvgaCheckerView({ onDownloadCheckedSvga, allowUrlMode = true }: SvgaCheckerViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [inputMode, setInputMode] = useState<'file' | 'url'>('file');
@@ -57,6 +60,8 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [checked, setChecked] = useState<CheckedFileState | null>(null);
+  const [playingAudioKey, setPlayingAudioKey] = useState<string | null>(null);
+  const checkerAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const inspectRawBytes = (
     bytes: Uint8Array,
@@ -136,9 +141,10 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
     for (const meta of movie.assetMetadata) {
       const bytes = movie.images.get(meta.key);
       let previewUrl: string | undefined;
-      if (bytes && !meta.isAudio) {
-        const mime =
-          meta.format === 'JPEG'
+      if (bytes) {
+        const mime = meta.isAudio
+          ? 'audio/mpeg'
+          : meta.format === 'JPEG'
             ? 'image/jpeg'
             : meta.format === 'WebP'
               ? 'image/webp'
@@ -160,16 +166,40 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
 
   useEffect(() => {
     return () => {
+      if (checkerAudioRef.current) {
+        checkerAudioRef.current.pause();
+        checkerAudioRef.current = null;
+      }
       for (const item of assetPreviews) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
   }, [assetPreviews]);
 
+  const handleToggleAssetAudio = (entry: AssetPreviewEntry) => {
+    if (!entry.previewUrl || !entry.isAudio) return;
+    if (playingAudioKey === entry.key && checkerAudioRef.current) {
+      checkerAudioRef.current.pause();
+      setPlayingAudioKey(null);
+      return;
+    }
+    if (checkerAudioRef.current) {
+      checkerAudioRef.current.pause();
+      checkerAudioRef.current = null;
+    }
+    const audio = new Audio(entry.previewUrl);
+    audio.onended = () => setPlayingAudioKey(null);
+    audio.onerror = () => setPlayingAudioKey(null);
+    checkerAudioRef.current = audio;
+    setPlayingAudioKey(entry.key);
+    void audio.play().catch(() => setPlayingAudioKey(null));
+  };
+
   const handleSaveAsset = (entry: AssetPreviewEntry) => {
     if (!entry.previewUrl) return;
-    const ext =
-      entry.format === 'JPEG'
+    const ext = entry.isAudio
+      ? 'mp3'
+      : entry.format === 'JPEG'
         ? 'jpg'
         : entry.format === 'WebP'
           ? 'webp'
@@ -221,37 +251,43 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
       {/* Input Panel: Local File Upload OR Direct SVGA URL */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex rounded-xl p-1 bg-slate-100 dark:bg-slate-800">
-            <button
-              type="button"
-              onClick={() => setInputMode('file')}
-              className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                inputMode === 'file'
-                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Upload .svga File
-            </button>
-            <button
-              type="button"
-              onClick={() => setInputMode('url')}
-              className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                inputMode === 'url'
-                  ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              Check .svga URL
-            </button>
-          </div>
+          {allowUrlMode ? (
+            <div className="inline-flex rounded-xl p-1 bg-slate-100 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setInputMode('file')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  inputMode === 'file'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Upload .svga File
+              </button>
+              <button
+                type="button"
+                onClick={() => setInputMode('url')}
+                className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  inputMode === 'url'
+                    ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Check .svga URL
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+              Upload Local .svga File
+            </span>
+          )}
 
           <span className="text-xs text-slate-500 dark:text-slate-400">
             Supports SVGA 2.0 (zlib+protobuf) &amp; SVGA 1.x (ZIP+spec)
           </span>
         </div>
 
-        {inputMode === 'file' ? (
+        {inputMode === 'file' || !allowUrlMode ? (
           <div>
             <input
               ref={fileInputRef}
@@ -529,7 +565,20 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
                       className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex items-center gap-3 bg-slate-50/70 dark:bg-slate-950/60"
                     >
                       <div className="w-12 h-12 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                        {asset.previewUrl ? (
+                        {asset.isAudio ? (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAssetAudio(asset)}
+                            aria-label={playingAudioKey === asset.key ? `Pause ${asset.key}` : `Play ${asset.key}`}
+                            className="w-full h-full flex items-center justify-center text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                          >
+                            {playingAudioKey === asset.key ? (
+                              <Pause className="w-5 h-5" />
+                            ) : (
+                              <Play className="w-5 h-5" />
+                            )}
+                          </button>
+                        ) : asset.previewUrl ? (
                           <img
                             src={asset.previewUrl}
                             alt={asset.key}
@@ -544,7 +593,7 @@ export function SvgaCheckerView({ onDownloadCheckedSvga }: SvgaCheckerViewProps)
                           {asset.key}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                          {asset.format} · {formatBytes(asset.byteLength)}
+                          {asset.isAudio ? 'MP3 Audio' : asset.format} · {formatBytes(asset.byteLength)}
                         </p>
                       </div>
                       {asset.previewUrl && (

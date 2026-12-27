@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  Clapperboard,
   Clock,
   Download,
   ExternalLink,
   FileCheck2,
   Globe,
+  Link2,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import type { BookmarkItem, DownloadItem, HistoryEntry, SearchResultItem } from '../types/browser';
@@ -69,6 +72,9 @@ interface HomeScreenProps {
   downloads: DownloadItem[];
   onOpenDownloadsTab: () => void;
   onOpenHistoryTab: () => void;
+  onOpenExtractorTab?: () => void;
+  onOpenAnimationStudioTab?: () => void;
+  onOpenHdStudioTab?: () => void;
   onOpenSvgaStudioTab: () => void;
   onOpenSvgaCheckerTab: () => void;
 }
@@ -84,6 +90,9 @@ export function HomeScreen({
   downloads,
   onOpenDownloadsTab,
   onOpenHistoryTab,
+  onOpenExtractorTab,
+  onOpenAnimationStudioTab,
+  onOpenHdStudioTab,
   onOpenSvgaStudioTab,
   onOpenSvgaCheckerTab,
 }: HomeScreenProps) {
@@ -135,6 +144,36 @@ export function HomeScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+            {onOpenExtractorTab && (
+              <button
+                type="button"
+                onClick={onOpenExtractorTab}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+              >
+                <Link2 className="w-4 h-4" />
+                <span>Link Pack</span>
+              </button>
+            )}
+            {onOpenAnimationStudioTab && (
+              <button
+                type="button"
+                onClick={onOpenAnimationStudioTab}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white hover:bg-slate-800 dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+              >
+                <Clapperboard className="w-4 h-4" />
+                <span>Animation Studio</span>
+              </button>
+            )}
+            {onOpenHdStudioTab && (
+              <button
+                type="button"
+                onClick={onOpenHdStudioTab}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shadow-sm transition-colors whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>HD &amp; Audio</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenSvgaStudioTab}

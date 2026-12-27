@@ -236,23 +236,6 @@ function ImageTile({
             </button>
           </div>
 
-          {image.companionVideoUrl && (
-            <button
-              type="button"
-              onClick={() =>
-                onDownloadDirectFile(
-                  image.companionVideoUrl!,
-                  image.companionVideoFilename || 'video.mp4',
-                  image.companionVideoMimeType
-                )
-              }
-              className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Film className="w-3.5 h-3.5 shrink-0" />
-              <span>Download Video</span>
-            </button>
-          )}
-
           {onDownloadAsSvga && (
             <button
               type="button"
@@ -261,8 +244,6 @@ function ImageTile({
                   url: image.url,
                   filename: image.filename,
                   mimeType: image.mimeType,
-                  companionVideoUrl: image.companionVideoUrl,
-                  companionVideoMimeType: image.companionVideoMimeType,
                   isAnimated: image.isAnimated,
                 })
               }
@@ -351,8 +332,6 @@ function ReaderInlineImage({
                   url: image.url,
                   filename: image.filename,
                   mimeType: image.mimeType,
-                  companionVideoUrl: image.companionVideoUrl,
-                  companionVideoMimeType: image.companionVideoMimeType,
                   isAnimated: image.isAnimated,
                 })
               }
@@ -1360,6 +1339,33 @@ export function WebsiteViewer({
               </div>
             )}
 
+            {/* Original & Animated Images Grid (Shown First so users get exact PNG/WebP/GIF/SVG files instead of preview videos) */}
+            {filteredImages.length > 0 && (
+              <div className="space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {mediaFilter === 'animated'
+                    ? 'Animated Images (GIF, WebP, APNG)'
+                    : mediaFilter === 'original'
+                      ? 'Original Static & Vector Images'
+                      : 'Original & Animated Images (PNG, WebP, GIF, SVG)'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {filteredImages.map((img) => (
+                    <ImageTile
+                      key={img.id}
+                      image={img}
+                      onPreview={onPreviewImage}
+                      onDownload={onDownloadImage}
+                      onDownloadDirectFile={onDownloadDirectFile}
+                      onDownloadAsSvga={onDownloadAsSvga}
+                      onCopy={onCopyUrl}
+                      onOpenMenu={onOpenContextMenu}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Video Streams & Static-Preview Notices */}
             {filteredVideos.length > 0 && (
               <div className="space-y-3">
@@ -1551,33 +1557,6 @@ export function WebsiteViewer({
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            )}
-
-            {/* Animated & Original Images Grid */}
-            {filteredImages.length > 0 && (
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {mediaFilter === 'animated'
-                    ? 'Animated Images (GIF, WebP, APNG)'
-                    : mediaFilter === 'original'
-                      ? 'Original Static & Vector Images'
-                      : 'Accessible Images'}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredImages.map((img) => (
-                    <ImageTile
-                      key={img.id}
-                      image={img}
-                      onPreview={onPreviewImage}
-                      onDownload={onDownloadImage}
-                      onDownloadDirectFile={onDownloadDirectFile}
-                      onDownloadAsSvga={onDownloadAsSvga}
-                      onCopy={onCopyUrl}
-                      onOpenMenu={onOpenContextMenu}
-                    />
-                  ))}
                 </div>
               </div>
             )}

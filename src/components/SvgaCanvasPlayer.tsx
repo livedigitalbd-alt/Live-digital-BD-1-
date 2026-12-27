@@ -100,6 +100,7 @@ export function SvgaCanvasPlayer({
   const [muted, setMuted] = useState(false);
   const [loop, setLoop] = useState(true);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioDecodeError, setAudioDecodeError] = useState(false);
   const bitmapsRef = useRef<Map<string, ImageBitmap>>(new Map());
   const [ready, setReady] = useState(false);
   const prevFrameRef = useRef<number>(0);
@@ -159,6 +160,7 @@ export function SvgaCanvasPlayer({
 
   useEffect(() => {
     setAutoplayBlocked(false);
+    setAudioDecodeError(false);
     if (!activeAudioKey) {
       setAudioUrl(null);
       return;
@@ -517,6 +519,10 @@ export function SvgaCanvasPlayer({
               }
             }
           }}
+          onError={() => {
+            setAudioDecodeError(true);
+            setAutoplayBlocked(false);
+          }}
         />
       )}
       <div
@@ -594,13 +600,15 @@ export function SvgaCanvasPlayer({
                   type="button"
                   onClick={handleToggleMute}
                   className={`min-h-[36px] px-2.5 rounded-lg border inline-flex items-center gap-1.5 font-medium transition-colors whitespace-nowrap ${
-                    muted
-                      ? 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+                    audioDecodeError
+                      ? 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                      : muted
+                        ? 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        : 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
                   }`}
                 >
-                  {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-                  <span>{muted ? 'Muted' : 'Sound On'}</span>
+                  {muted || audioDecodeError ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  <span>{audioDecodeError ? 'Audio Unsupported' : muted ? 'Muted' : 'Sound On'}</span>
                 </button>
               )}
 

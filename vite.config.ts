@@ -28,6 +28,54 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'prune-unreferenced-aistudio-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distAistudio = path.resolve(__dirname, 'dist/assets/aistudio');
+          if (!fs.existsSync(distAistudio)) {
+            return;
+          }
+          // Collect all referenced /assets/aistudio/<name> paths from source files and index.html
+          const referenced = new Set<string>();
+          const scanPattern = /assets\/aistudio\/([A-Za-z0-9._-]+)/g;
+          const scanFile = (filePath: string) => {
+            try {
+              const content = fs.readFileSync(filePath, 'utf8');
+              let m: RegExpExecArray | null;
+              while ((m = scanPattern.exec(content)) !== null) {
+                referenced.add(m[1]);
+              }
+            } catch {
+              // Ignore unreadable files
+            }
+          };
+          const walk = (dir: string) => {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                walk(full);
+              } else if (/\.(ts|tsx|js|jsx|html|css|json)$/.test(entry.name)) {
+                scanFile(full);
+              }
+            }
+          };
+          scanFile(path.resolve(__dirname, 'index.html'));
+          walk(path.resolve(__dirname, 'src'));
+          walk(path.resolve(__dirname, 'server'));
+          scanFile(path.resolve(__dirname, 'server.ts'));
+
+          for (const entry of fs.readdirSync(distAistudio, {withFileTypes: true})) {
+            if (entry.isFile() && !referenced.has(entry.name)) {
+              fs.rmSync(path.join(distAistudio, entry.name), {force: true});
+            }
+          }
+        },
+      },
     ],
     resolve: {
       alias: {

@@ -16,12 +16,12 @@ import {
   type VideoSvgaQualityPreset,
   type VideoSvgaSizePreset,
 } from './server/videoSvgaConverter.ts';
-import {
-  handleAuthLogin,
-  handleAuthLogout,
-  handleAuthStatus,
-  requireAuth,
-} from './server/auth.ts';
+import { registerAuthRoutes, requireAppAuth } from './server/auth.ts';
+import { registerStudioRoutes } from './server/studioRoutes.ts';
+import { registerStudioAiRoutes } from './server/studioAiRoutes.ts';
+import { registerVideoDownloaderRoutes } from './server/videoDownloaderRoutes.ts';
+import { registerHdEnhanceRoutes } from './server/hdEnhanceRoutes.ts';
+import { registerLinkExtractorRoutes } from './server/linkExtractorRoutes.ts';
 import {
   inferExtensionFromMime,
   isAllowedDownloadContentType,
@@ -101,6 +101,15 @@ async function startServer() {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     next();
   });
+  // Lock / authentication routes (public status, setup, login, logout)
+  app.use('/api/auth', express.json({ limit: '16kb' }));
+  registerAuthRoutes(app);
+
+  // Enforce server-side lock authentication on all protected /api/* routes (including /api/studio/ai/*)
+  app.use(requireAppAuth);
+
+  // Register multimodal Gemini AI route before the 256kb global JSON body parser
+  registerStudioAiRoutes(app);
   app.use(express.json({ limit: '256kb' }));
 
   // Health endpoint
@@ -108,18 +117,14 @@ async function startServer() {
     res.json({ ok: true, timestamp: Date.now() });
   });
 
-  // Private password auth endpoints (unauthenticated by design)
-  app.get('/api/auth/status', handleAuthStatus);
-  app.post('/api/auth/login', handleAuthLogin);
-  app.post('/api/auth/logout', handleAuthLogout);
-
-  // Protect all remaining /api/* routes with private auth session
-  app.use('/api', (req, res, next) => {
-    if (req.path === '/health' || req.path.startsWith('/auth/')) {
-      return next();
-    }
-    return requireAuth(req, res, next);
-  });
+  // Live Digital BD Animation Studio backend routes (storage, audio extraction, real exports)
+  registerStudioRoutes(app);
+  // Dedicated HD Video Downloader routes (ffprobe inspection + lossless/CRF-18 MP4 packaging with audio)
+  registerVideoDownloaderRoutes(app);
+  // Universal HD / 8K Upscaler + Direct Audio Mixer + Multi-Format Studio routes
+  registerHdEnhanceRoutes(app);
+  // Link Pack & Product Extractor routes (SSRF-safe)
+  registerLinkExtractorRoutes(app);
 
   // Extract real MP3 audio track from uploaded video bytes or public video URL for SVGA 2.0 embedding
   app.post(
@@ -143,6 +148,10 @@ async function startServer() {
           res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Cache-Control', 'no-store');
           return res.send(result.mp3Bytes);
+        }
+
+        if (req.appRole === 'creator') {
+          return res.status(403).json({ error: 'URL fetching is disabled for this passcode. Upload a local file instead.' });
         }
 
         const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -197,6 +206,9 @@ async function startServer() {
           const opts = parseOpts(req.query as Record<string, unknown>);
           result = await convertVideoBufferToSvga(req.body, opts);
         } else {
+          if (req.appRole === 'creator') {
+            return res.status(403).json({ error: 'URL fetching is disabled for this passcode. Upload a local file instead.' });
+          }
           const body = (req.body || {}) as Record<string, unknown>;
           const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
           const referer = typeof body.referer === 'string' ? body.referer.trim() : undefined;
@@ -740,7 +752,7 @@ async function startServer() {
       try {
         const hd = await resolveBestHdImageUrl(downloadUrl, {
           referer: safeReferer,
-          maxCandidates: 3,
+          maxCandidates: 4,
         });
         if (hd.upgraded && hd.url) {
           downloadUrl = hd.url;

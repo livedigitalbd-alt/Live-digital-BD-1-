@@ -3,16 +3,21 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  Clapperboard,
   Clock,
   Download,
   FileCheck2,
   Globe,
   Home,
   Info,
+  Link2,
+  Loader2,
+  Lock,
   Moon,
   RotateCw,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   X,
@@ -51,12 +56,19 @@ import { ImagePreviewModal } from './components/ImagePreviewModal';
 import { SvgaStudioView } from './components/SvgaStudioView';
 import { SvgaCheckerView } from './components/SvgaCheckerView';
 import { SvgaExportModal } from './components/SvgaExportModal';
+import { HdStudioView } from './components/HdStudioView';
+import { LinkExtractorView } from './components/LinkExtractorView';
+import { AnimationStudioView } from './components/studio/AnimationStudioView';
 import { PrivateLockScreen } from './components/PrivateLockScreen';
 import {
   authFetch,
   fetchAuthStatus,
-  lockPrivateApp,
-  type AuthStatusState,
+  installAuthFetchInterceptor,
+  isAppLockDisabled,
+  lockAppNow,
+  registerUnauthorizedHandler,
+  type AuthRole,
+  type LockMode,
 } from './services/privateAuth';
 
 const SETTINGS_KEY = 'ubdm_settings_v1';
@@ -91,14 +103,16 @@ function loadHistory(): HistoryEntry[] {
 }
 
 export default function App() {
+  // App Lock state (completely disabled inside the Android APK build via VITE_DISABLE_LOCK / native bridge)
+  const lockDisabled = isAppLockDisabled();
+  const [authChecking, setAuthChecking] = useState<boolean>(!lockDisabled);
+  const [appLocked, setAppLocked] = useState<boolean>(!lockDisabled);
+  const [lockMode, setLockMode] = useState<LockMode>('claimed');
+  const [authRole, setAuthRole] = useState<AuthRole>('admin');
+  const isCreatorOnly = !lockDisabled && authRole === 'creator';
+
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
-  const [authLoading, setAuthLoading] = useState<boolean>(true);
-  const [authState, setAuthState] = useState<AuthStatusState>({
-    configured: false,
-    authenticated: false,
-    isAndroidNative: false,
-  });
 
   // Navigation stack
   const [navStack, setNavStack] = useState<string[]>(['about:home']);
@@ -164,7 +178,9 @@ export default function App() {
     ? Boolean(nativeBrowserState?.canGoForward)
     : navIndex < navStack.length - 1;
   const shouldShowNativeViewport =
-    authState.authenticated &&
+    !appLocked &&
+    !authChecking &&
+    !isCreatorOnly &&
     hasNativeBrowser &&
     activeTab === 'browser' &&
     currentUrl.startsWith('http') &&
@@ -191,79 +207,64 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Verify persistent private auth state once on startup
+  // Install same-origin auth fetch interceptor & check server lock status on boot
   useEffect(() => {
+    if (lockDisabled) {
+      setAuthChecking(false);
+      setAppLocked(false);
+      return;
+    }
+
+    installAuthFetchInterceptor();
+    registerUnauthorizedHandler(() => {
+      setAppLocked(true);
+      setContextTarget(null);
+      setPreviewImage(null);
+      setPreviewVideo(null);
+      setSvgaExportTarget(null);
+    });
+
     let active = true;
-    void fetchAuthStatus()
+    fetchAuthStatus()
       .then((status) => {
         if (!active) return;
-        setAuthState(status);
+        setLockMode(status.mode);
+        setAppLocked(status.locked);
+        if (status.role) {
+          setAuthRole(status.role);
+          if (status.role === 'creator') {
+            setActiveTab('studio');
+            if (hasNativeBrowser) {
+              getAndroidBrowserBridge()?.clearAndHide();
+            }
+          }
+        }
       })
       .catch(() => {
         if (!active) return;
-        setAuthState({
-          configured: true,
-          authenticated: false,
-          isAndroidNative: false,
-        });
+        setAppLocked(true);
       })
       .finally(() => {
-        if (active) setAuthLoading(false);
+        if (active) setAuthChecking(false);
       });
+
     return () => {
       active = false;
+      registerUnauthorizedHandler(null);
     };
-  }, []);
-
-  // Re-verify 24-hour session on tab resume and auto-lock as soon as it expires
-  useEffect(() => {
-    if (!authState.authenticated) return;
-
-    const refreshStatus = () => {
-      void fetchAuthStatus()
-        .then((status) => {
-          setAuthState(status);
-        })
-        .catch(() => {
-          setAuthState((prev) => ({ ...prev, authenticated: false }));
-        });
-    };
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        refreshStatus();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    let expiryTimer: number | undefined;
-    if (authState.expiresAt && authState.expiresAt > Date.now()) {
-      const remainingMs = authState.expiresAt - Date.now();
-      // Clamp to safe max setTimeout delay (~24.8 days)
-      expiryTimer = window.setTimeout(() => {
-        refreshStatus();
-      }, Math.min(remainingMs + 500, 2_147_000_000));
-    }
-
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
-    };
-  }, [authState.authenticated, authState.expiresAt]);
+  }, [hasNativeBrowser, lockDisabled]);
 
   const handleLockApp = useCallback(async () => {
+    await lockAppNow();
+    setAppLocked(true);
+    setContextTarget(null);
+    setPreviewImage(null);
+    setPreviewVideo(null);
+    setSvgaExportTarget(null);
     if (hasNativeBrowser) {
       getAndroidBrowserBridge()?.clearAndHide();
     }
-    await lockPrivateApp();
-    const refreshed = await fetchAuthStatus().catch(() => ({
-      configured: true,
-      authenticated: false,
-      isAndroidNative: hasNativeBrowser,
-    }));
-    setAuthState({ ...refreshed, authenticated: false });
-    showToast('App locked.', 'info');
-  }, [hasNativeBrowser, showToast]);
+  }, [hasNativeBrowser]);
 
   // Persist & apply Light / Dark / System theme
   useEffect(() => {
@@ -706,7 +707,7 @@ export default function App() {
           frameCount: payload.frameCount || undefined,
           mediaFormat: payload.mediaFormat,
           thumbnailUrl: payload.thumbnailUrl || undefined,
-          companionVideoUrl: payload.companionVideoUrl || undefined,
+          companionVideoUrl: undefined,
           companionVideoMimeType: payload.companionVideoMimeType || undefined,
           companionVideoFilename: payload.companionVideoFilename || undefined,
           staticPreviewOnly: payload.staticPreviewOnly,
@@ -1023,47 +1024,59 @@ export default function App() {
     ['downloading', 'queued', 'paused', 'native'].includes(d.status)
   ).length;
 
-  if (authLoading) {
+  if (authChecking) {
     return (
-      <div className="min-h-dvh w-full bg-slate-950 text-slate-200 flex flex-col items-center justify-center gap-3 p-6">
-        <img
-          src="/assets/aistudio/file_0000000034fc8208ae44a8d8764b1d87_2e94becc.png"
-          alt="Live Digital BD"
-          className="w-14 h-14 rounded-2xl object-contain bg-white border border-slate-700 p-1"
-        />
-        <p className="text-xs text-slate-400">Checking secure session...</p>
+      <div className="min-h-dvh w-full bg-slate-950 text-slate-200 flex items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+          <p className="text-xs font-medium text-slate-400">Checking lock status...</p>
+        </div>
       </div>
     );
   }
 
-  if (!authState.authenticated) {
+  if (appLocked) {
     return (
       <PrivateLockScreen
-        onUnlocked={() => {
-          void fetchAuthStatus()
-            .then((status) => setAuthState(status))
-            .catch(() =>
-              setAuthState((prev) => ({
-                ...prev,
-                configured: true,
-                authenticated: true,
-                expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-              }))
-            );
+        mode={lockMode}
+        onUnlocked={(nextMode, role) => {
+          setLockMode(nextMode);
+          if (nextMode !== 'setup') {
+            const nextRole: AuthRole = role || 'admin';
+            setAuthRole(nextRole);
+            setAppLocked(false);
+            if (nextRole === 'creator') {
+              setActiveTab('studio');
+              setNavStack(['about:home']);
+              setNavIndex(0);
+              setOmniboxValue('');
+              setInspection(null);
+              if (hasNativeBrowser) {
+                getAndroidBrowserBridge()?.clearAndHide();
+              }
+            }
+          }
         }}
       />
     );
   }
 
+  // Strictly lock creator role to the allowed creative tabs
+  const effectiveTab: WorkspaceTab = isCreatorOnly
+    ? activeTab === 'hd-studio' || activeTab === 'svga' || activeTab === 'svga-check'
+      ? activeTab
+      : 'studio'
+    : activeTab;
+
   return (
     <div className="h-dvh flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* Top Browser Chrome (Compact <= 56px on mobile) */}
-      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 sm:px-4 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-2.5 shrink-0 z-30">
+      {/* Top Bar: Restricted Creator Mode hides Search Bar, URLs, Browser & Website links */}
+      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2 sm:gap-2.5 shrink-0 z-30">
         {/* Live Digital BD Brand Mark */}
         <button
           type="button"
-          onClick={handleHome}
-          aria-label="Live Digital BD Home"
+          onClick={() => (isCreatorOnly ? setActiveTab('studio') : handleHome())}
+          aria-label={isCreatorOnly ? 'Live Digital BD Studio' : 'Live Digital BD Home'}
           className="min-h-[38px] flex items-center gap-2 pr-1 rounded-xl hover:opacity-90 transition-opacity shrink-0"
         >
           <img
@@ -1071,161 +1084,213 @@ export default function App() {
             alt="Live Digital BD"
             className="w-8 h-8 rounded-lg object-contain bg-white border border-slate-200 dark:border-slate-700 shrink-0"
           />
-          <span className="hidden lg:inline text-xs font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-            Live Digital BD
+          <span className="text-xs font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+            {isCreatorOnly ? 'Live Digital BD · Creator Studio' : 'Live Digital BD'}
           </span>
         </button>
 
-        {/* Desktop Navigation Controls */}
-        <div className="hidden md:flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={handleBack}
-            disabled={!canGoBack}
-            aria-label="Back"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleForward}
-            disabled={!canGoForward}
-            aria-label="Forward"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
-          >
-            <ArrowRight className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleRefresh}
-            aria-label="Refresh"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <RotateCw className={`w-4 h-4 ${pageLoading || nativeBrowserState?.loading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={handleHome}
-            aria-label="Home"
-            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <Home className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Omnibox URL & Search Input */}
-        <form onSubmit={handleOmniboxSubmit} className="flex-1 flex items-center gap-1.5 min-w-0">
-          <div className="flex-1 flex items-center gap-2 min-h-[40px] sm:min-h-[42px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-transparent focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-slate-950 transition-colors min-w-0">
-            {currentUrl !== 'about:home' &&
-            inspection?.faviconUrl &&
-            omniboxFaviconFailedUrl !== inspection.faviconUrl ? (
-              <img
-                key={inspection.faviconUrl}
-                src={getSafeImageSrc(inspection.faviconUrl)}
-                alt=""
-                referrerPolicy="no-referrer"
-                onError={() => setOmniboxFaviconFailedUrl(inspection.faviconUrl || null)}
-                className="w-4 h-4 rounded-sm object-contain shrink-0"
-              />
-            ) : (
-              <Globe className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-            <input
-              type="text"
-              value={omniboxValue}
-              onChange={(e) => setOmniboxValue(e.target.value)}
-              placeholder="Enter URL or search..."
-              aria-label="Website URL or search query"
-              className="w-full bg-transparent text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none min-w-0"
-            />
-            {omniboxValue && (
+        {!isCreatorOnly && (
+          <>
+            {/* Desktop Navigation Controls */}
+            <div className="hidden md:flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={() => setOmniboxValue('')}
-                aria-label="Clear address bar"
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                onClick={handleBack}
+                disabled={!canGoBack}
+                aria-label="Back"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
               >
-                <X className="w-3.5 h-3.5" />
+                <ArrowLeft className="w-4 h-4" />
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={handleForward}
+                disabled={!canGoForward}
+                aria-label="Forward"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+              >
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                aria-label="Refresh"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <RotateCw className={`w-4 h-4 ${pageLoading || nativeBrowserState?.loading ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={handleHome}
+                aria-label="Home"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <Home className="w-4 h-4" />
+              </button>
+            </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              const parsed = parseOmniboxInput(omniboxValue);
-              if (parsed.kind === 'invalid') {
-                showToast(parsed.error, 'error');
-              } else if (parsed.kind === 'home') {
-                handleHome();
-              } else if (parsed.kind === 'url') {
-                navigateToUrl(parsed.url);
-              } else {
-                void runSearch(parsed.query);
-              }
-            }}
-            aria-label="Search query"
-            className="hidden sm:inline-flex min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 items-center gap-1.5 shrink-0 transition-colors whitespace-nowrap"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>Search</span>
-          </button>
+            {/* Omnibox URL & Search Input */}
+            <form onSubmit={handleOmniboxSubmit} className="flex-1 flex items-center gap-1.5 min-w-0">
+              <div className="flex-1 flex items-center gap-2 min-h-[40px] sm:min-h-[42px] px-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-transparent focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-slate-950 transition-colors min-w-0">
+                {currentUrl !== 'about:home' &&
+                inspection?.faviconUrl &&
+                omniboxFaviconFailedUrl !== inspection.faviconUrl ? (
+                  <img
+                    key={inspection.faviconUrl}
+                    src={getSafeImageSrc(inspection.faviconUrl)}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setOmniboxFaviconFailedUrl(inspection.faviconUrl || null)}
+                    className="w-4 h-4 rounded-sm object-contain shrink-0"
+                  />
+                ) : (
+                  <Globe className="w-4 h-4 text-slate-400 shrink-0" />
+                )}
+                <input
+                  type="text"
+                  value={omniboxValue}
+                  onChange={(e) => setOmniboxValue(e.target.value)}
+                  placeholder="Enter URL or search..."
+                  aria-label="Website URL or search query"
+                  className="w-full bg-transparent text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none min-w-0"
+                />
+                {omniboxValue && (
+                  <button
+                    type="button"
+                    onClick={() => setOmniboxValue('')}
+                    aria-label="Clear address bar"
+                    className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
 
-          <button
-            type="submit"
-            className="min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shrink-0 transition-colors whitespace-nowrap"
-          >
-            Go
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const parsed = parseOmniboxInput(omniboxValue);
+                  if (parsed.kind === 'invalid') {
+                    showToast(parsed.error, 'error');
+                  } else if (parsed.kind === 'home') {
+                    handleHome();
+                  } else if (parsed.kind === 'url') {
+                    navigateToUrl(parsed.url);
+                  } else {
+                    void runSearch(parsed.query);
+                  }
+                }}
+                aria-label="Search query"
+                className="hidden sm:inline-flex min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 items-center gap-1.5 shrink-0 transition-colors whitespace-nowrap"
+              >
+                <Search className="w-3.5 h-3.5" />
+                <span>Search</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={handleRefresh}
-            aria-label="Refresh page"
-            className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0"
-          >
-            <RotateCw className={`w-4 h-4 ${pageLoading || nativeBrowserState?.loading ? 'animate-spin' : ''}`} />
-          </button>
-        </form>
+              <button
+                type="submit"
+                className="min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white shrink-0 transition-colors whitespace-nowrap"
+              >
+                Go
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRefresh}
+                aria-label="Refresh page"
+                className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shrink-0"
+              >
+                <RotateCw className={`w-4 h-4 ${pageLoading || nativeBrowserState?.loading ? 'animate-spin' : ''}`} />
+              </button>
+            </form>
+          </>
+        )}
 
         {/* Desktop Workspace Switcher */}
-        <nav className="hidden md:flex items-center gap-1 shrink-0" aria-label="Workspace sections">
+        <nav className={isCreatorOnly ? 'flex items-center gap-1 shrink-0' : 'hidden md:flex items-center gap-1 shrink-0'} aria-label="Workspace sections">
+          {!isCreatorOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('browser')}
+                aria-label="Browser"
+                className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  effectiveTab === 'browser'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Globe className="w-4 h-4 shrink-0" />
+                <span className="hidden lg:inline">Browser</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('extractor')}
+                aria-label="Link Pack Extractor"
+                className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  effectiveTab === 'extractor'
+                    ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Link2 className="w-4 h-4 shrink-0" />
+                <span className="hidden xl:inline">Link Pack</span>
+                <span className="hidden lg:inline xl:hidden">Pack</span>
+              </button>
+            </>
+          )}
+
           <button
             type="button"
-            onClick={() => setActiveTab('browser')}
-            aria-label="Browser"
-            className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeTab === 'browser'
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+            onClick={() => setActiveTab('studio')}
+            aria-label="Animation Studio"
+            className={`${isCreatorOnly ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap ${
+              effectiveTab === 'studio'
+                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Globe className="w-4 h-4 shrink-0" />
-            <span className="hidden lg:inline">Browser</span>
+            <Clapperboard className="w-4 h-4 shrink-0" />
+            <span className="hidden xl:inline">Frame &amp; Studio</span>
+            <span className="hidden lg:inline xl:hidden">Studio</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('hd-studio')}
+            aria-label="HD & Audio Studio"
+            className={`${isCreatorOnly ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap ${
+              effectiveTab === 'hd-studio'
+                ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span className="hidden xl:inline">HD &amp; Audio</span>
+            <span className="hidden lg:inline xl:hidden">HD</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('svga')}
             aria-label="SVGA Studio"
-            className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeTab === 'svga'
+            className={`${isCreatorOnly ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap ${
+              effectiveTab === 'svga'
                 ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Sparkles className="w-4 h-4 shrink-0" />
-            <span className="hidden xl:inline">SVGA Studio</span>
-            <span className="xl:hidden">Studio</span>
+            <span className="hidden xl:inline">SVGA Maker</span>
+            <span className="xl:hidden">SVGA</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('svga-check')}
             aria-label="SVGA Checker"
-            className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeTab === 'svga-check'
+            className={`${isCreatorOnly ? 'hidden md:inline-flex' : 'inline-flex'} min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap ${
+              effectiveTab === 'svga-check'
                 ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
@@ -1235,45 +1300,61 @@ export default function App() {
             <span className="xl:hidden">Check</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('downloads')}
-            aria-label="Downloads"
-            className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeTab === 'downloads'
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Download className="w-4 h-4 shrink-0" />
-            <span className="hidden lg:inline">Downloads{activeDownloadCount > 0 ? ` (${activeDownloadCount})` : ''}</span>
-          </button>
+          {!isCreatorOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab('downloads')}
+                aria-label="Downloads"
+                className={`min-h-[40px] px-2.5 lg:px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  effectiveTab === 'downloads'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span className="hidden lg:inline">Downloads{activeDownloadCount > 0 ? ` (${activeDownloadCount})` : ''}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('history')}
-            className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              activeTab === 'history'
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>History</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  effectiveTab === 'history'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+                <span>History</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('settings')}
-            aria-label="Settings"
-            className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors ${
-              activeTab === 'settings'
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                aria-label="Settings"
+                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl transition-colors ${
+                  effectiveTab === 'settings'
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </>
+          )}
+
+          {!lockDisabled && (
+            <button
+              type="button"
+              onClick={() => void handleLockApp()}
+              aria-label="Lock App"
+              title="Lock App"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1289,7 +1370,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto pb-16 md:pb-0">
-        {activeTab === 'browser' && currentUrl === 'about:home' && (
+        {!isCreatorOnly && effectiveTab === 'browser' && currentUrl === 'about:home' && (
           <HomeScreen
             onNavigateUrl={navigateToUrl}
             onSearchQuery={runSearch}
@@ -1301,12 +1382,15 @@ export default function App() {
             downloads={downloads}
             onOpenDownloadsTab={() => setActiveTab('downloads')}
             onOpenHistoryTab={() => setActiveTab('history')}
+            onOpenExtractorTab={() => setActiveTab('extractor')}
+            onOpenAnimationStudioTab={() => setActiveTab('studio')}
+            onOpenHdStudioTab={() => setActiveTab('hd-studio')}
             onOpenSvgaStudioTab={() => setActiveTab('svga')}
             onOpenSvgaCheckerTab={() => setActiveTab('svga-check')}
           />
         )}
 
-        {activeTab === 'browser' && currentUrl !== 'about:home' && (
+        {!isCreatorOnly && effectiveTab === 'browser' && currentUrl !== 'about:home' && (
           <WebsiteViewer
             currentUrl={currentUrl}
             inspection={inspection}
@@ -1351,16 +1435,40 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'svga' && <SvgaStudioView onSaveSvga={handleSaveSvgaWithToast} />}
-
-        {activeTab === 'svga-check' && (
-          <SvgaCheckerView onDownloadCheckedSvga={handleSaveSvgaWithToast} />
+        {!isCreatorOnly && effectiveTab === 'extractor' && (
+          <LinkExtractorView
+            onDownloadItem={(url, filename, mime) => triggerDownloadWithToast(url, filename, mime)}
+            onConvertToSvga={openSvgaExport}
+            onOpenInStudio={() => setActiveTab('studio')}
+            onNotify={showToast}
+          />
         )}
 
-        {activeTab === 'downloads' && (
+        {effectiveTab === 'studio' && <AnimationStudioView onNotify={showToast} />}
+
+        {effectiveTab === 'hd-studio' && (
+          <HdStudioView onNotify={showToast} onSaveSvga={handleSaveSvgaWithToast} />
+        )}
+
+        {effectiveTab === 'svga' && (
+          <SvgaStudioView
+            onSaveSvga={handleSaveSvgaWithToast}
+            allowUrlMode={!isCreatorOnly}
+          />
+        )}
+
+        {effectiveTab === 'svga-check' && (
+          <SvgaCheckerView
+            onDownloadCheckedSvga={handleSaveSvgaWithToast}
+            allowUrlMode={!isCreatorOnly}
+          />
+        )}
+
+        {!isCreatorOnly && effectiveTab === 'downloads' && (
           <DownloadManagerView
             downloads={downloads}
-            onStartDirectDownload={(url, filename) => triggerDownloadWithToast(url, filename)}
+            onStartDirectDownload={(url, filename, mime) => triggerDownloadWithToast(url, filename, mime)}
+            onInspectPageUrl={navigateToUrl}
             onPause={pauseDownload}
             onResume={resumeDownload}
             onCancel={cancelDownload}
@@ -1380,7 +1488,7 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'history' && (
+        {!isCreatorOnly && effectiveTab === 'history' && (
           <HistoryView
             history={history}
             onNavigateUrl={navigateToUrl}
@@ -1392,95 +1500,188 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'settings' && (
+        {!isCreatorOnly && effectiveTab === 'settings' && (
           <SettingsView
             settings={settings}
             onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-            onLockApp={() => {
-              void handleLockApp();
-            }}
+            lockMode={lockMode}
+            onLockNow={handleLockApp}
+            onNotify={showToast}
           />
         )}
       </main>
 
-      {/* Mobile Bottom Thumb Navigation Bar (52px height to stay within 15% sticky cap) */}
-      <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[54px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-7 items-center"
-        aria-label="Mobile navigation"
-      >
-        <button
-          type="button"
-          onClick={handleBack}
-          disabled={!canGoBack}
-          aria-label="Back"
-          className="h-full flex items-center justify-center text-slate-700 dark:text-slate-200 disabled:opacity-35"
+      {/* Mobile Bottom Thumb Navigation Bar */}
+      {isCreatorOnly ? (
+        <nav
+          className={`md:hidden fixed bottom-0 left-0 right-0 z-30 h-[56px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid ${lockDisabled ? 'grid-cols-4' : 'grid-cols-5'} items-center`}
+          aria-label="Creator mobile navigation"
         >
-          <ArrowLeft className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('svga')}
-          aria-label="SVGA Studio"
-          className={`h-full flex items-center justify-center ${
-            activeTab === 'svga' ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Sparkles className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('svga-check')}
-          aria-label="SVGA Checker"
-          className={`h-full flex items-center justify-center ${
-            activeTab === 'svga-check' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <FileCheck2 className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={handleHome}
-          aria-label="Home"
-          className={`h-full flex items-center justify-center ${
-            activeTab === 'browser' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Home className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('downloads')}
-          aria-label="Downloads"
-          className={`h-full flex flex-col items-center justify-center relative ${
-            activeTab === 'downloads' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Download className="w-5 h-5" />
-          {activeDownloadCount > 0 && (
-            <span className="text-[10px] font-mono leading-none mt-0.5 tabular-nums">{activeDownloadCount}</span>
+          <button
+            type="button"
+            onClick={() => setActiveTab('studio')}
+            aria-label="Frame Studio"
+            className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              effectiveTab === 'studio' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Clapperboard className="w-[18px] h-[18px]" />
+            <span>Studio</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('hd-studio')}
+            aria-label="HD & Audio Studio"
+            className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              effectiveTab === 'hd-studio' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <SlidersHorizontal className="w-[18px] h-[18px]" />
+            <span>HD</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('svga')}
+            aria-label="SVGA Maker"
+            className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              effectiveTab === 'svga' ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Sparkles className="w-[18px] h-[18px]" />
+            <span>SVGA</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('svga-check')}
+            aria-label="SVGA Checker"
+            className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+              effectiveTab === 'svga-check' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <FileCheck2 className="w-[18px] h-[18px]" />
+            <span>Checker</span>
+          </button>
+          {!lockDisabled && (
+            <button
+              type="button"
+              onClick={() => void handleLockApp()}
+              aria-label="Lock"
+              className="h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-slate-600 dark:text-slate-400 hover:text-rose-500"
+            >
+              <Lock className="w-[18px] h-[18px]" />
+              <span>Lock</span>
+            </button>
           )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('history')}
-          aria-label="History"
-          className={`h-full flex items-center justify-center ${
-            activeTab === 'history' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
+        </nav>
+      ) : (
+        <nav
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-[54px] pb-safe bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around overflow-x-auto px-0.5"
+          aria-label="Mobile navigation"
         >
-          <Clock className="w-5 h-5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          aria-label="Settings"
-          className={`h-full flex items-center justify-center ${
-            activeTab === 'settings' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
-          }`}
-        >
-          <Settings className="w-5 h-5" />
-        </button>
-      </nav>
+          <button
+            type="button"
+            onClick={handleBack}
+            disabled={!canGoBack}
+            aria-label="Back"
+            className="h-full min-w-[40px] flex-1 flex items-center justify-center text-slate-700 dark:text-slate-200 disabled:opacity-35"
+          >
+            <ArrowLeft className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('extractor')}
+            aria-label="Link Pack Extractor"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'extractor' ? 'text-teal-600 dark:text-teal-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Link2 className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('studio')}
+            aria-label="Animation Studio"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'studio' ? 'text-slate-900 dark:text-white' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Clapperboard className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('hd-studio')}
+            aria-label="HD & Audio Studio"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'hd-studio' ? 'text-sky-600 dark:text-sky-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <SlidersHorizontal className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('svga')}
+            aria-label="SVGA Studio"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'svga' ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Sparkles className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('svga-check')}
+            aria-label="SVGA Checker"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'svga-check' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <FileCheck2 className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleHome}
+            aria-label="Home"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'browser' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Home className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('downloads')}
+            aria-label="Downloads"
+            className={`h-full min-w-[40px] flex-1 flex flex-col items-center justify-center relative ${
+              effectiveTab === 'downloads' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Download className="w-5 h-5" />
+            {activeDownloadCount > 0 && (
+              <span className="text-[10px] font-mono leading-none mt-0.5 tabular-nums">{activeDownloadCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('history')}
+            aria-label="History"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'history' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Clock className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            aria-label="Settings"
+            className={`h-full min-w-[40px] flex-1 flex items-center justify-center ${
+              effectiveTab === 'settings' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Settings className="w-5 h-5" />
+          </button>
+        </nav>
+      )}
 
       {/* Long-Press Context Menu */}
       <LongPressContextMenu

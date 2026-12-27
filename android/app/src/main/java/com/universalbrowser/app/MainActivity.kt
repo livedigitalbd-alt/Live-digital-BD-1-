@@ -45,6 +45,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var nativeToastView: TextView
     private lateinit var downloadBridge: AndroidDownloadBridge
+    private lateinit var authBridge: AndroidAuthBridge
     private lateinit var assetLoader: WebViewAssetLoader
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -129,6 +130,12 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         downloadBridge = AndroidDownloadBridge(this, shellWebView)
+        authBridge = AndroidAuthBridge { locked ->
+            if (locked) {
+                browserVisibleRequested = false
+                browserWebView.visibility = View.GONE
+            }
+        }
 
         configureCookieManager()
         configureShellWebView()
@@ -196,7 +203,7 @@ class MainActivity : AppCompatActivity() {
 
         shellWebView.addJavascriptInterface(downloadBridge, "AndroidDownloader")
         shellWebView.addJavascriptInterface(AndroidBrowserBridge(), "AndroidBrowser")
-        shellWebView.addJavascriptInterface(AndroidAuthBridge(this), "AndroidAuth")
+        shellWebView.addJavascriptInterface(authBridge, "AndroidAuth")
 
         shellWebView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (!url.isNullOrBlank()) {
@@ -767,9 +774,29 @@ class MainActivity : AppCompatActivity() {
                   if (videoEl && !imgEl) {
                     var src = abs(videoEl.currentSrc || videoEl.getAttribute('src') || (videoEl.querySelector('source') && videoEl.querySelector('source').getAttribute('src')));
                     var poster = abs(videoEl.getAttribute('poster') || '');
+                    var altAnimUrl = '';
+                    if (cardRoot) {
+                      var vImgs = Array.prototype.slice.call(cardRoot.querySelectorAll('img'));
+                      for (var vi = 0; vi < vImgs.length; vi++) {
+                        var vu = abs(vImgs[vi].currentSrc || vImgs[vi].getAttribute('src') || '');
+                        if (vu && (vu.indexOf('_card.') !== -1 || /\/media\/previews\/[a-f0-9]+\.(?:webp|gif|apng)/i.test(vu))) {
+                          altAnimUrl = vu;
+                          break;
+                        }
+                      }
+                    }
+                    if (!altAnimUrl && poster && poster.indexOf('_poster.') !== -1) {
+                      var vStem = poster.replace(/_poster\./i, '.').split('?')[0].split('/').pop().replace(/\.(?:webp|gif|png)$/i, '');
+                      var vPreload = vStem ? document.querySelector('link[rel="preload"][href*="' + vStem + '"]') : null;
+                      if (vPreload) {
+                        var vpHref = abs(vPreload.getAttribute('href'));
+                        if (vpHref && /\.(?:webp|gif|apng)(?:[?#]|$)/i.test(vpHref)) altAnimUrl = vpHref;
+                      }
+                    }
                     res.kind = 'video';
                     res.url = src || companionVideo;
                     res.posterUrl = poster;
+                    res.upgradedCandidateUrl = altAnimUrl;
                     res.alt = videoEl.getAttribute('title') || document.title || 'Video';
                     return JSON.stringify(res);
                   }
@@ -1087,29 +1114,12 @@ class MainActivity : AppCompatActivity() {
             if (rawUrl.isBlank()) return
 
             var chosenUrl = rawUrl
-            val candidateUrls = ArrayList<String>()
             val domCandidate = domResult.optString("upgradedCandidateUrl")
-            if (domCandidate.isNotBlank() && domCandidate.startsWith("http")) {
-                candidateUrls.add(domCandidate)
-            }
-            // Check SVGAHub pattern: _poster.webp -> full .webp / _card.webp if accessible & animated
-            val svgaPosterMatch = Regex("^(https?://[^/]+/media/previews/[a-f0-9]+)_poster(\\.webp.*)$", RegexOption.IGNORE_CASE)
-                .find(rawUrl)
-            if (svgaPosterMatch != null) {
-                val stem = svgaPosterMatch.groupValues[1]
-                val tail = svgaPosterMatch.groupValues[2]
-                candidateUrls.add("$stem$tail")
-                candidateUrls.add("${stem}_card$tail")
-            } else {
-                val svgaCardMatch = Regex("^(https?://[^/]+/media/previews/[a-f0-9]+)_card(\\.webp.*)$", RegexOption.IGNORE_CASE)
-                    .find(rawUrl)
-                if (svgaCardMatch != null) {
-                    candidateUrls.add("${svgaCardMatch.groupValues[1]}${svgaCardMatch.groupValues[2]}")
-                }
-            }
+            val candidateUrls = findAnimatedFrameCandidates(rawUrl, rawUrl, domCandidate, companionVideoUrl ?: "")
 
             var probeMeta: JSONObject? = null
-            for (cand in candidateUrls.distinct()) {
+            for (cand in candidateUrls) {
+                if (cand == rawUrl) continue
                 val probed = probeUrlWithCookies(cand, pageUrl)
                 if (probed != null && probed.optBoolean("isAnimated", false)) {
                     chosenUrl = cand
@@ -1155,7 +1165,8 @@ class MainActivity : AppCompatActivity() {
                 .put("frameCount", probeMeta?.optInt("frameCount", 0)?.takeIf { it > 0 } ?: 0)
                 .put("mediaFormat", mediaFormat)
                 .put("referer", pageUrl)
-            if (!companionVideoUrl.isNullOrBlank()) {
+            val isFramePreviewUrl = Regex("svgahub\\.com|/media/previews/", RegexOption.IGNORE_CASE).containsMatchIn(chosenUrl)
+            if (!companionVideoUrl.isNullOrBlank() && !isAnim && !isFramePreviewUrl) {
                 payload.put("companionVideoUrl", companionVideoUrl)
                 payload.put("companionVideoMimeType", SecurityUtils.inferMimeFromExtension(companionVideoExt))
                 payload.put("companionVideoFilename", companionVideoFilename)
@@ -1195,6 +1206,7 @@ class MainActivity : AppCompatActivity() {
         if (kind == "video") {
             val videoUrl = domResult.optString("url")
             val posterUrl = domResult.optString("posterUrl")
+            val domCandidate = domResult.optString("upgradedCandidateUrl")
             val lower = videoUrl.lowercase()
             val restricted = videoUrl.isBlank() ||
                 lower.startsWith("blob:") ||
@@ -1203,6 +1215,59 @@ class MainActivity : AppCompatActivity() {
                 lower.substringBefore('?').endsWith(".mpd")
 
             val ext = videoUrl.substringBefore('?').substringAfterLast('.', "").lowercase().ifEmpty { "mp4" }
+
+            // Check if this <video> preview actually has a matching animated frame file (e.g. SVGAHub .webp / _card.webp / .gif / .apng)
+            // If found, promote the animated frame as the PRIMARY download and keep the video as a SEPARATE companion download option.
+            val animCandidates = findAnimatedFrameCandidates(
+                primaryUrl = posterUrl.ifBlank { videoUrl },
+                posterUrl = posterUrl,
+                domCandidate = domCandidate,
+                videoUrl = if (!restricted) videoUrl else ""
+            )
+            var animatedUrl: String? = null
+            var animatedProbe: JSONObject? = null
+            for (cand in animCandidates) {
+                val probed = probeUrlWithCookies(cand, pageUrl)
+                val pMime = probed?.optString("mimeType").orEmpty().lowercase()
+                if (probed != null && pMime.startsWith("image/") && probed.optBoolean("isAnimated", false)) {
+                    animatedUrl = cand
+                    animatedProbe = probed
+                    break
+                }
+            }
+
+            if (animatedUrl != null && animatedProbe != null) {
+                val finalBase = animatedUrl.substringBefore('?').substringBefore('#').substringAfterLast('/').ifEmpty { "animation.webp" }
+                val aExt = animatedProbe.optString("extension").takeIf { it.isNotBlank() }
+                    ?: finalBase.substringAfterLast('.', "webp").lowercase()
+                val aFormat = animatedProbe.optString("mediaFormat").takeIf { it.isNotBlank() }
+                    ?: when (aExt) {
+                        "gif" -> "animated-gif"
+                        "apng" -> "apng"
+                        else -> "animated-webp"
+                    }
+                val payload = JSONObject()
+                    .put("kind", "image")
+                    .put("screenX", lastTouchScreenX)
+                    .put("screenY", lastTouchScreenY)
+                    .put("url", animatedUrl)
+                    .put("thumbnailUrl", if (posterUrl.isNotBlank() && posterUrl != animatedUrl) posterUrl else JSONObject.NULL)
+                    .put("alt", domResult.optString("alt").ifBlank { finalBase })
+                    .put("filename", SecurityUtils.sanitizeFilename(finalBase, aExt))
+                    .put("extension", aExt)
+                    .put("mimeType", animatedProbe.optString("mimeType").takeIf { it.isNotBlank() } ?: SecurityUtils.inferMimeFromExtension(aExt))
+                    .put("width", animatedProbe.optInt("width", 0))
+                    .put("height", animatedProbe.optInt("height", 0))
+                    .put("sizeBytes", animatedProbe.optLong("sizeBytes", 0L))
+                    .put("isAnimated", true)
+                    .put("frameCount", animatedProbe.optInt("frameCount", 0))
+                    .put("mediaFormat", aFormat)
+                    .put("referer", pageUrl)
+                // Do NOT attach companionVideoUrl here — the user wants the real animated frame file (WebP/GIF/APNG), not a video download option.
+                dispatchShellJs("window.onAndroidBrowserLongPress && window.onAndroidBrowserLongPress($payload);")
+                return
+            }
+
             val baseName = if (!restricted) {
                 SecurityUtils.sanitizeFilename(videoUrl.substringBefore('?').substringAfterLast('/'), ext)
             } else {
@@ -1253,6 +1318,73 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun findAnimatedFrameCandidates(
+        primaryUrl: String,
+        posterUrl: String,
+        domCandidate: String,
+        videoUrl: String
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+        fun addIfHttp(u: String?) {
+            val t = u?.trim().orEmpty()
+            if (t.startsWith("http://", true) || t.startsWith("https://", true)) {
+                out.add(t)
+            }
+        }
+        fun addPosterVariants(u: String?) {
+            val raw = u?.trim().orEmpty()
+            if (!raw.startsWith("http", true)) return
+            val posterMatch = Regex("^(.+?)_poster\\.(webp|gif|apng|png|jpe?g)(.*)$", RegexOption.IGNORE_CASE).find(raw)
+            if (posterMatch != null) {
+                val stem = posterMatch.groupValues[1]
+                val ext = posterMatch.groupValues[2]
+                val tail = posterMatch.groupValues[3]
+                // Full animated master first (e.g. <hash>.webp), then _card.webp, then .gif/.apng fallback
+                addIfHttp("$stem.$ext$tail")
+                if (!ext.equals("webp", true)) addIfHttp("$stem.webp$tail")
+                addIfHttp("${stem}_card.webp$tail")
+                if (!ext.equals("gif", true)) addIfHttp("$stem.gif$tail")
+                return
+            }
+            val cardMatch = Regex("^(.+?)_card\\.(webp|gif|apng|png)(.*)$", RegexOption.IGNORE_CASE).find(raw)
+            if (cardMatch != null) {
+                val stem = cardMatch.groupValues[1]
+                val ext = cardMatch.groupValues[2]
+                val tail = cardMatch.groupValues[3]
+                addIfHttp("$stem.$ext$tail")
+                if (!ext.equals("webp", true)) addIfHttp("$stem.webp$tail")
+            }
+        }
+        fun addVideoVariants(vUrl: String?) {
+            val raw = vUrl?.trim().orEmpty()
+            if (!raw.startsWith("http", true)) return
+            val vidMatch = Regex("^(.+?)\\.(?:webm|mp4|mov|m4v)(\\?.*)?$", RegexOption.IGNORE_CASE).find(raw)
+            if (vidMatch != null) {
+                val rawStem = vidMatch.groupValues[1]
+                val cleanStem = rawStem.replace(
+                    Regex("_(?:play|preview|anim|animated|video|loop|clip|demo|hd|sd|poster|card|sample|mobile)$", RegexOption.IGNORE_CASE),
+                    ""
+                )
+                val tail = vidMatch.groupValues[2]
+                // Check stripped master stem first (e.g. f8f270..._play.mp4 -> f8f270....webp)
+                for (stem in listOf(cleanStem, rawStem).distinct()) {
+                    addIfHttp("$stem.webp")
+                    if (tail.isNotEmpty()) addIfHttp("$stem.webp$tail")
+                    addIfHttp("${stem}_card.webp")
+                    if (tail.isNotEmpty()) addIfHttp("${stem}_card.webp$tail")
+                    addIfHttp("$stem.gif")
+                    addIfHttp("$stem.apng")
+                }
+            }
+        }
+
+        addIfHttp(domCandidate)
+        addPosterVariants(primaryUrl)
+        addPosterVariants(posterUrl)
+        addVideoVariants(videoUrl)
+        return out.toList()
+    }
+
     private fun probeUrlWithCookies(targetUrl: String, referer: String?): JSONObject? {
         return try {
             val extraHeaders = LinkedHashMap<String, String>()
@@ -1265,8 +1397,8 @@ class MainActivity : AppCompatActivity() {
 
             val safe = SecurityUtils.openSafeConnectionWithRedirects(
                 targetUrl,
-                acceptHeader = "image/apng,image/webp,image/gif,image/svg+xml,image/*,*/*;q=0.8",
-                timeoutMs = 1600,
+                acceptHeader = "*/*",
+                timeoutMs = 4500,
                 extraHeaders = extraHeaders
             )
             val conn = safe.connection

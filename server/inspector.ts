@@ -635,12 +635,7 @@ export function parseHtmlDocument(
           mediaFormat: 'video',
         });
         if (activePrimaryImg) {
-          if (
-            pushImage(activePrimaryImg, productTitleLabel, 'picture', undefined, undefined, {
-              companionVideoUrl: previewUrl,
-              companionVideoFilename: extractFilenameFromUrl(previewUrl, prevExt),
-            })
-          ) {
+          if (pushImage(activePrimaryImg, productTitleLabel, 'picture')) {
             productVerifiedImageUrls.add(activePrimaryImg);
           }
         }
@@ -864,14 +859,12 @@ export function parseHtmlDocument(
     const parentExt = parentHref ? getCleanPathExtension(parentHref) : '';
     const attrVideoUrl = resolveCandidateUrl($(el).attr('data-mp4') || $(el).attr('data-webm'), baseUrl, allowSample);
     let linkedOriginalImage: string | null = null;
-    let companionVideoUrl: string | undefined = attrVideoUrl || undefined;
 
-    if (companionVideoUrl) {
-      pushMedia(companionVideoUrl, $(el).attr('alt') || 'Motion Video', 'video', undefined, {
+    if (attrVideoUrl) {
+      pushMedia(attrVideoUrl, $(el).attr('alt') || 'Motion Video', 'video', undefined, {
         posterUrl: rawSrc || lazyDataUrl || undefined,
       });
     } else if (parentHref && VIDEO_EXTENSIONS.has(parentExt)) {
-      companionVideoUrl = parentHref;
       pushMedia(parentHref, $(el).attr('alt') || $(el).closest('a').text() || 'Linked Video', 'video', undefined, {
         posterUrl: rawSrc || lazyDataUrl || undefined,
       });
@@ -933,12 +926,9 @@ export function parseHtmlDocument(
       return;
     }
 
-    const compExt = companionVideoUrl ? getCleanPathExtension(companionVideoUrl) : '';
     if (
       pushImage(chosenUrl, altText, 'img', w, h, {
         thumbnailUrl: fallbackPreviewUrl,
-        companionVideoUrl,
-        companionVideoFilename: companionVideoUrl ? extractFilenameFromUrl(companionVideoUrl, compExt) : undefined,
       }) &&
       chosenUrl
     ) {
@@ -1050,17 +1040,7 @@ export function parseHtmlDocument(
         });
       }
 
-      if (posterUrl) {
-        const existingPoster = images.find((im) => im.url === posterUrl);
-        if (existingPoster) {
-          existingPoster.companionVideoUrl = videoSources[0].url;
-          existingPoster.companionVideoMimeType = videoSources[0].mime;
-          existingPoster.companionVideoFilename = extractFilenameFromUrl(
-            videoSources[0].url,
-            getCleanPathExtension(videoSources[0].url)
-          );
-        }
-      }
+      // Keep video sources strictly in mediaFiles; do not attach companionVideoUrl onto frame images.
     } else {
       // No direct downloadable video URL exists — inspect if blob/HLS/DASH or static-poster-only
       let streamReason =
@@ -1232,6 +1212,24 @@ export async function enrichInspectedMedia(result: PageInspectionResult): Promis
       return;
     }
 
+    // Auto-promote static *_poster.webp/gif/png to full animated counterpart when present
+    if (/_poster\.(?:webp|gif|png)(?:$|\?)/i.test(img.url)) {
+      const fullCandidate = img.url.replace(/_poster\.(webp|gif|png)(?=$|\?)/i, '.$1');
+      if (fullCandidate !== img.url) {
+        const fullProbe = await getProbe(fullCandidate);
+        if (
+          fullProbe &&
+          !fullProbe.accessRestricted &&
+          fullProbe.mimeType.startsWith('image/') &&
+          (fullProbe.isAnimated || (fullProbe.sizeBytes && (!probe.sizeBytes || fullProbe.sizeBytes > probe.sizeBytes)))
+        ) {
+          if (!img.thumbnailUrl) img.thumbnailUrl = img.url;
+          img.url = fullCandidate;
+          probe = fullProbe;
+        }
+      }
+    }
+
     // Attempt verified full-HD master URL upgrade for non-icon images
     if (img.sourceTag !== 'icon' && !img.url.startsWith('/api/sample/')) {
       const hdUpgrade = await resolveBestHdImageUrl(img.url, {
@@ -1318,6 +1316,22 @@ export async function enrichInspectedMedia(result: PageInspectionResult): Promis
     result.images = result.images.filter(
       (i) => i.isAnimated || i.sourceTag !== 'og:image' || !animatedStems.has(extractFilenameStem(i.url))
     );
+  }
+
+  // Drop duplicate preview/play MP4 entries when an animated frame image with the same stem exists
+  const normalizeStem = (u: string) =>
+    extractFilenameStem(u)
+      .replace(/_(poster|play|preview|card|thumb)$/i, '')
+      .toLowerCase();
+  const animatedFrameStems = new Set(
+    result.images.filter((i) => i.isAnimated).map((i) => normalizeStem(i.url))
+  );
+  if (animatedFrameStems.size > 0) {
+    result.mediaFiles = result.mediaFiles.filter((m) => {
+      if (m.kind !== 'video') return true;
+      const stem = normalizeStem(m.url);
+      return !animatedFrameStems.has(stem);
+    });
   }
 
   return result;

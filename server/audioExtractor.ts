@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { getFfmpegBin, getFfprobeBin } from './ffmpegBin.ts';
+import { getFfmpegBin, probeMedia } from './ffmpegBin.ts';
 import { safeFetchWithRedirects, validatePublicUrl } from './security.ts';
 
 const execFileAsync = promisify(execFile);
@@ -56,33 +56,8 @@ function hasValidMp3Header(buf: Buffer): boolean {
 }
 
 async function probeAudioStream(inputPath: string): Promise<{ hasAudio: boolean; durationSec: number; codec?: string }> {
-  const { stdout } = await execFileAsync(
-    getFfprobeBin(),
-    [
-      '-v',
-      'error',
-      '-select_streams',
-      'a:0',
-      '-show_entries',
-      'stream=codec_name,duration',
-      '-show_entries',
-      'format=duration',
-      '-of',
-      'json',
-      inputPath,
-    ],
-    {
-      timeout: 15_000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    }
-  );
-
-  const parsed = JSON.parse(stdout || '{}') as {
-    streams?: Array<{ codec_name?: string; duration?: string }>;
-    format?: { duration?: string };
-  };
-  const stream = parsed.streams?.[0];
+  const parsed = await probeMedia(inputPath, 15_000);
+  const stream = parsed.streams.find((s) => s.codec_type === 'audio');
   if (!stream) {
     return { hasAudio: false, durationSec: 0 };
   }
@@ -149,7 +124,7 @@ export async function extractMp3AudioFromBuffer(
         '-write_id3v1',
         '0',
         '-id3v2_version',
-        '3',
+        '0',
         '-f',
         'mp3',
         outputPath,

@@ -249,23 +249,6 @@ export function ImagePreviewModal({
             </>
           )}
 
-          {image?.companionVideoUrl && !isLocalBlob && (
-            <button
-              type="button"
-              onClick={() =>
-                onDownloadDirectFile(
-                  image.companionVideoUrl!,
-                  image.companionVideoFilename || 'video.mp4',
-                  image.companionVideoMimeType
-                )
-              }
-              className="min-h-[42px] px-4 py-2 rounded-xl border border-emerald-700 bg-emerald-950/50 hover:bg-emerald-900/60 text-xs font-semibold text-emerald-300 inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <Film className="w-3.5 h-3.5" />
-              <span>Download Video</span>
-            </button>
-          )}
-
           {onDownloadAsSvga && !isLocalBlob && activeUrl && (
             <button
               type="button"
@@ -273,9 +256,7 @@ export function ImagePreviewModal({
                 onDownloadAsSvga({
                   url: activeUrl,
                   filename: activeFilename,
-                  mimeType: isVideoMode ? video?.mimeType || image?.companionVideoMimeType : image?.mimeType,
-                  companionVideoUrl: image?.companionVideoUrl,
-                  companionVideoMimeType: image?.companionVideoMimeType,
+                  mimeType: isVideoMode ? video?.mimeType : image?.mimeType,
                   isAnimated: isVideoMode || image?.isAnimated,
                 });
               }}

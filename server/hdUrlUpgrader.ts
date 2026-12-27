@@ -76,7 +76,29 @@ export function getHdCandidateUrls(rawUrl: string, baseUrl?: string): string[] {
   const host = parsed.hostname.toLowerCase();
   const pathname = parsed.pathname;
 
-  // Never rewrite video, audio, SVGA, archive, or document URLs
+  const candidates: string[] = [];
+  const seen = new Set<string>([original]);
+
+  // Special case: animated frame preview videos (e.g. svgahub.com/media/previews/<hash>_play.mp4 -> <hash>.webp)
+  const isFramePreviewVideoHost = host.includes('svgahub.com') || pathname.includes('/media/previews/');
+  if (isFramePreviewVideoHost && /\.(?:mp4|webm|mov|m4v)$/i.test(pathname)) {
+    const vidStem = pathname.replace(/\.(?:mp4|webm|mov|m4v)$/i, '');
+    const cleanStem = vidStem.replace(
+      /_(?:play|preview|anim|animated|video|loop|clip|demo|hd|sd|poster|card|sample|mobile)$/i,
+      ''
+    );
+    for (const s of Array.from(new Set([cleanStem, vidStem]))) {
+      for (const ext of ['.webp', '_card.webp', '.gif', '.apng']) {
+        const u = new URL(original);
+        u.pathname = `${s}${ext}`;
+        u.search = '';
+        safePush(candidates, seen, u.toString(), original);
+      }
+    }
+    return candidates;
+  }
+
+  // Never rewrite normal video, audio, SVGA, archive, or document URLs
   if (
     /\.(?:mp4|webm|mov|ogv|m4v|mkv|avi|3gp|mp3|wav|ogg|m4a|flac|aac|weba|svga|zip|gz|tar|rar|7z|pdf|docx?|xlsx?|pptx?|csv|json|txt)$/i.test(
       pathname
@@ -85,8 +107,33 @@ export function getHdCandidateUrls(rawUrl: string, baseUrl?: string): string[] {
     return [];
   }
 
-  const candidates: string[] = [];
-  const seen = new Set<string>([original]);
+  // 0. Animated frame preview posters (e.g. SVGAHub <hash>_poster.webp -> <hash>.webp / <hash>_card.webp)
+  const posterMatch = /^(.+?)_poster\.(webp|gif|apng|png|jpe?g)$/i.exec(pathname);
+  if (posterMatch) {
+    const [, stem, ext] = posterMatch;
+    const makeUrl = (newPath: string) => {
+      const u = new URL(original);
+      u.pathname = newPath;
+      return u.toString();
+    };
+    safePush(candidates, seen, makeUrl(`${stem}.${ext}`), original);
+    if (ext.toLowerCase() !== 'webp') safePush(candidates, seen, makeUrl(`${stem}.webp`), original);
+    safePush(candidates, seen, makeUrl(`${stem}_card.webp`), original);
+    if (ext.toLowerCase() !== 'gif') safePush(candidates, seen, makeUrl(`${stem}.gif`), original);
+  } else {
+    const cardMatch = /^(.+?)_card\.(webp|gif|apng|png)$/i.exec(pathname);
+    if (cardMatch) {
+      const [, stem, ext] = cardMatch;
+      const u = new URL(original);
+      u.pathname = `${stem}.${ext}`;
+      safePush(candidates, seen, u.toString(), original);
+      if (ext.toLowerCase() !== 'webp') {
+        const uw = new URL(original);
+        uw.pathname = `${stem}.webp`;
+        safePush(candidates, seen, uw.toString(), original);
+      }
+    }
+  }
 
   // 1. Next.js /_next/image?url=...&w=256&q=75 -> unwrap original source image
   if (pathname.includes('/_next/image')) {
@@ -335,10 +382,13 @@ export async function resolveBestHdImageUrl(
   const curSize = currentProbe?.sizeBytes || 0;
   const maxCandidates = Math.max(1, Math.min(4, options.maxCandidates ?? 3));
 
+  const curIsImage = Boolean((currentProbe?.mimeType || '').split(';')[0].trim().toLowerCase().startsWith('image/'));
   let bestUrl = rawUrl;
   let bestProbe: MediaProbeResult | null = currentProbe;
   let bestPixels = curPixels;
   let bestSize = curSize;
+  let bestAnimated = curIsImage && Boolean(currentProbe?.isAnimated);
+  let bestIsImage = curIsImage;
   let upgraded = false;
 
   for (const cand of candidates.slice(0, maxCandidates)) {
@@ -358,9 +408,15 @@ export async function resolveBestHdImageUrl(
 
     const hdPixels = candProbe.width && candProbe.height ? candProbe.width * candProbe.height : 0;
     const hdSize = candProbe.sizeBytes || 0;
+    const hdAnimated = Boolean(candProbe.isAnimated);
 
     let isBetter = false;
-    if (hdPixels > 0 && bestPixels > 0) {
+    if (hdAnimated && (!bestAnimated || !bestIsImage)) {
+      // Animated frame ALWAYS beats a static single-frame poster OR a frame-preview video (_play.mp4)
+      isBetter = true;
+    } else if (!hdAnimated && bestAnimated && bestIsImage) {
+      isBetter = false;
+    } else if (hdPixels > 0 && bestPixels > 0) {
       // Strictly larger pixel resolution wins
       isBetter = hdPixels > bestPixels * 1.04;
     } else if (hdPixels > 0 && bestPixels === 0) {
@@ -378,6 +434,8 @@ export async function resolveBestHdImageUrl(
       bestProbe = candProbe;
       bestPixels = hdPixels;
       bestSize = hdSize;
+      bestAnimated = hdAnimated;
+      bestIsImage = true;
       upgraded = true;
     }
   }

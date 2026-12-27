@@ -227,8 +227,7 @@ class AndroidDownloadBridge(
         callerHeaders: Map<String, String>
     ) {
         try {
-            val acceptHeader =
-                "image/apng,image/webp,image/gif,image/avif,image/png,image/jpeg,image/svg+xml,video/mp4,video/webm,*/*;q=0.8"
+            val acceptHeader = "*/*"
             val extraHeaders = LinkedHashMap<String, String>()
             val webCookie = try {
                 CookieManager.getInstance().getCookie(url)
@@ -244,8 +243,11 @@ class AndroidDownloadBridge(
                 ?: "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
             extraHeaders["User-Agent"] = userAgent
 
+            // First check if a verified full-HD original master URL exists for known CDN thumbnail patterns
+            val targetUrl = upgradeToBestHdCandidate(url, extraHeaders)
+
             val safe = SecurityUtils.openSafeConnectionWithRedirects(
-                url,
+                targetUrl,
                 acceptHeader = acceptHeader,
                 timeoutMs = 15000,
                 extraHeaders = extraHeaders
@@ -493,6 +495,312 @@ class AndroidDownloadBridge(
                 pollingScheduled = false
             }
         }
+    }
+
+    private fun getHdCandidateUrls(rawUrl: String): List<String> {
+        val parsed = try {
+            Uri.parse(rawUrl)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val scheme = parsed.scheme?.lowercase() ?: return emptyList()
+        if (scheme != "http" && scheme != "https") return emptyList()
+        val host = parsed.host?.lowercase() ?: return emptyList()
+        val pathname = parsed.path ?: ""
+
+        val candidates = ArrayList<String>()
+        val seen = HashSet<String>().apply { add(rawUrl) }
+        fun addCandidate(candidate: String?) {
+            val trimmed = candidate?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed == rawUrl || seen.contains(trimmed)) return
+            val cUri = try { Uri.parse(trimmed) } catch (_: Exception) { return }
+            val cScheme = cUri.scheme?.lowercase() ?: return
+            if (cScheme != "http" && cScheme != "https") return
+            seen.add(trimmed)
+            candidates.add(trimmed)
+        }
+
+        // Special case: animated frame preview videos (e.g. svgahub.com/media/previews/<hash>_play.mp4 -> <hash>.webp)
+        val isFramePreviewVideoHost = host.contains("svgahub.com") || pathname.contains("/media/previews/")
+        if (isFramePreviewVideoHost && Regex("\\.(?:mp4|webm|mov|m4v)$", RegexOption.IGNORE_CASE).containsMatchIn(pathname)) {
+            val vidStem = pathname.replace(Regex("\\.(?:mp4|webm|mov|m4v)$", RegexOption.IGNORE_CASE), "")
+            val cleanStem = vidStem.replace(Regex("_(?:play|preview|anim|animated|video|loop|clip|demo|hd|sd|poster|card|sample|mobile)$", RegexOption.IGNORE_CASE), "")
+            for (s in listOf(cleanStem, vidStem).distinct()) {
+                val base = parsed.buildUpon().clearQuery()
+                addCandidate(base.path("$s.webp").build().toString())
+                addCandidate(base.path("${s}_card.webp").build().toString())
+                addCandidate(base.path("$s.gif").build().toString())
+                addCandidate(base.path("$s.apng").build().toString())
+            }
+            return candidates
+        }
+
+        // Never rewrite normal video, audio, SVGA, archive, or document URLs
+        if (Regex("\\.(?:mp4|webm|mov|ogv|m4v|mkv|avi|3gp|mp3|wav|ogg|m4a|flac|aac|weba|svga|zip|gz|tar|rar|7z|pdf|docx?|xlsx?|pptx?|csv|json|txt)$", RegexOption.IGNORE_CASE).containsMatchIn(pathname)) {
+            return emptyList()
+        }
+
+        fun rebuildWith(uri: Uri, newPath: String? = null, clearQuery: Boolean = false, stripParams: Set<String> = emptySet(), setParams: Map<String, String> = emptyMap()): String {
+            val b = uri.buildUpon()
+            if (newPath != null) b.path(newPath)
+            if (clearQuery) {
+                b.clearQuery()
+            } else if (stripParams.isNotEmpty() || setParams.isNotEmpty()) {
+                b.clearQuery()
+                for (name in uri.queryParameterNames) {
+                    if (stripParams.contains(name) || setParams.containsKey(name)) continue
+                    for (value in uri.getQueryParameters(name)) {
+                        b.appendQueryParameter(name, value)
+                    }
+                }
+                for ((k, v) in setParams) {
+                    b.appendQueryParameter(k, v)
+                }
+            }
+            return b.build().toString()
+        }
+
+        // 0. Animated frame preview posters (e.g. SVGAHub <hash>_poster.webp -> <hash>.webp / <hash>_card.webp)
+        val posterMatch = Regex("^(.+?)_poster\\.(webp|gif|apng|png|jpe?g)$", RegexOption.IGNORE_CASE).find(pathname)
+        if (posterMatch != null) {
+            val stem = posterMatch.groupValues[1]
+            val ext = posterMatch.groupValues[2]
+            addCandidate(rebuildWith(parsed, newPath = "$stem.$ext"))
+            if (!ext.equals("webp", true)) addCandidate(rebuildWith(parsed, newPath = "$stem.webp"))
+            addCandidate(rebuildWith(parsed, newPath = "${stem}_card.webp"))
+            if (!ext.equals("gif", true)) addCandidate(rebuildWith(parsed, newPath = "$stem.gif"))
+        } else {
+            val cardMatch = Regex("^(.+?)_card\\.(webp|gif|apng|png)$", RegexOption.IGNORE_CASE).find(pathname)
+            if (cardMatch != null) {
+                val stem = cardMatch.groupValues[1]
+                val ext = cardMatch.groupValues[2]
+                addCandidate(rebuildWith(parsed, newPath = "$stem.$ext"))
+                if (!ext.equals("webp", true)) addCandidate(rebuildWith(parsed, newPath = "$stem.webp"))
+            }
+        }
+
+        // 1. Next.js /_next/image?url=... unwrap
+        if (pathname.contains("/_next/image")) {
+            val inner = parsed.getQueryParameter("url")
+            if (!inner.isNullOrBlank()) {
+                val unwrapped = try {
+                    if (inner.startsWith("http://", true) || inner.startsWith("https://", true)) {
+                        inner
+                    } else {
+                        val origin = "$scheme://${parsed.encodedAuthority}"
+                        if (inner.startsWith("/")) "$origin$inner" else "$origin/$inner"
+                    }
+                } catch (_: Exception) { null }
+                if (!unwrapped.isNullOrBlank()) {
+                    addCandidate(unwrapped)
+                    for (nested in getHdCandidateUrls(unwrapped)) {
+                        addCandidate(nested)
+                    }
+                }
+            }
+        }
+
+        // 2. AliExpress / Alibaba / Daraz / Lazada
+        if (Regex("(?:^|\\.)(?:alicdn\\.com|lazcdn\\.com|daraz\\.[a-z.]+|drz\\.com|slatic\\.net|aliexpress-media\\.com|tbcdn\\.cn)$", RegexOption.IGNORE_CASE).containsMatchIn(host) ||
+            Regex("\\.(?:jpe?g|png|webp)_\\d+x\\d+", RegexOption.IGNORE_CASE).containsMatchIn(pathname)
+        ) {
+            val stripped = pathname.replace(Regex("(\\.(?:jpe?g|png|webp|gif))_(?:\\d+x\\d+|q\\d+|s\\d+|sum|xz|b)[^/]*$", RegexOption.IGNORE_CASE), "$1")
+            if (stripped != pathname) addCandidate(rebuildWith(parsed, newPath = stripped, clearQuery = true))
+            val strippedWebpTail = pathname.replace(Regex("_\\.webp$", RegexOption.IGNORE_CASE), "")
+            if (strippedWebpTail != pathname) addCandidate(rebuildWith(parsed, newPath = strippedWebpTail))
+            val strippedAny = pathname.replace(Regex("_\\d+x\\d+[a-z0-9._-]*(\\.(?:jpe?g|png|webp|gif))$", RegexOption.IGNORE_CASE), "$1")
+            if (strippedAny != pathname) addCandidate(rebuildWith(parsed, newPath = strippedAny, clearQuery = true))
+        }
+
+        // 3. Amazon
+        if (Regex("(?:^|\\.)(?:media-amazon\\.com|images-amazon\\.com|ssl-images-amazon\\.com|images-na\\.ssl-images-amazon\\.com)$", RegexOption.IGNORE_CASE).containsMatchIn(host)) {
+            val stripped = pathname.replace(Regex("\\._[A-Za-z0-9_,-]+_\\.(?=(?:jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), ".")
+            if (stripped != pathname) addCandidate(rebuildWith(parsed, newPath = stripped))
+            val sl1500 = pathname.replace(Regex("\\._[A-Za-z0-9_,-]+_\\.(?=(?:jpe?g|png|webp|gif)$)", RegexOption.IGNORE_CASE), "._SL1500_.")
+            if (sl1500 != pathname && sl1500 != stripped) addCandidate(rebuildWith(parsed, newPath = sl1500))
+        }
+
+        // 4. Shopify
+        if (Regex("(?:^|\\.)(?:shopify\\.com|shopifycdn\\.com)$", RegexOption.IGNORE_CASE).containsMatchIn(host) || pathname.contains("/cdn/shop/")) {
+            val strippedPath = pathname.replace(
+                Regex("_(?:pico|icon|thumb|small|compact|medium|large|grande|master|\\d*x\\d*)(?:@2x|@3x)?(?:_crop_(?:center|top|bottom|left|right))?(\\.(?:jpe?g|png|webp|gif|avif))$", RegexOption.IGNORE_CASE),
+                "$1"
+            )
+            val shopifyParams = setOf("width", "height", "crop", "pad_color", "v_w")
+            val hasParams = parsed.queryParameterNames.any { shopifyParams.contains(it) }
+            if (strippedPath != pathname || hasParams) {
+                addCandidate(rebuildWith(parsed, newPath = strippedPath, stripParams = shopifyParams))
+            }
+        }
+
+        // 5. Cloudinary
+        if (host.contains("cloudinary.com") || pathname.contains("/image/upload/")) {
+            val m = Regex("^(.*\\/image\\/upload\\/)([^/]+(?:,[^/]+)*\\/)((?:v\\d+\\/)?.+)$", RegexOption.IGNORE_CASE).find(pathname)
+            if (m != null) {
+                val (prefix, transformSeg, tail) = m.destructured
+                val looksLikeTransform =
+                    Regex("(?:^|,)(?:w|h|c|q|f|dpr|e|ar|g|fl|r|bo|b|z|t)_", RegexOption.IGNORE_CASE).containsMatchIn(transformSeg) &&
+                    !Regex("^v\\d+/$", RegexOption.IGNORE_CASE).matches(transformSeg)
+                if (looksLikeTransform) addCandidate(rebuildWith(parsed, newPath = "$prefix$tail"))
+            }
+        }
+
+        // 6. Google / Blogger
+        if (Regex("(?:^|\\.)(?:googleusercontent\\.com|ggpht\\.com|blogspot\\.com|blogger\\.com)$", RegexOption.IGNORE_CASE).containsMatchIn(host)) {
+            val eqResized = rawUrl.replace(Regex("=(?:s|w|h)\\d+(?:-[a-z0-9]+)*(?:[?#]|$)", RegexOption.IGNORE_CASE)) { m ->
+                val v = m.value
+                val tail = if (v.endsWith("?") || v.endsWith("#")) v.last().toString() else ""
+                "=s0$tail"
+            }
+            if (eqResized != rawUrl) addCandidate(eqResized)
+            val pathResized = pathname.replace(Regex("/(?:s|w|h)\\d+(?:-[a-z0-9]+)*/", RegexOption.IGNORE_CASE), "/s0/")
+            if (pathResized != pathname) addCandidate(rebuildWith(parsed, newPath = pathResized))
+        }
+
+        // 7. Twitter / X
+        if (host == "pbs.twimg.com" || host.endsWith(".twimg.com")) {
+            if (!parsed.getQueryParameter("name").equals("orig", true)) {
+                addCandidate(rebuildWith(parsed, setParams = mapOf("name" to "orig")))
+            }
+        }
+
+        // 8. Wikimedia
+        if (host == "upload.wikimedia.org" && pathname.contains("/thumb/")) {
+            val m = Regex("^(.*/wikipedia/[^/]+)/thumb/(.+)/[^/]+$", RegexOption.IGNORE_CASE).find(pathname)
+            if (m != null) {
+                addCandidate(rebuildWith(parsed, newPath = "${m.groupValues[1]}/${m.groupValues[2]}", clearQuery = true))
+            }
+        }
+
+        // 9. eBay
+        if (host.endsWith("ebayimg.com")) {
+            val upgraded = pathname.replace(Regex("/s-l\\d+\\.(jpe?g|png|webp)$", RegexOption.IGNORE_CASE), "/s-l1600.$1")
+            if (upgraded != pathname) addCandidate(rebuildWith(parsed, newPath = upgraded))
+        }
+
+        // 10. Pinterest
+        if (host.endsWith("pinimg.com")) {
+            val upgraded = pathname.replace(Regex("/\\d+x(?:\\d+)?/", RegexOption.IGNORE_CASE), "/originals/")
+            if (upgraded != pathname) addCandidate(rebuildWith(parsed, newPath = upgraded))
+        }
+
+        // 11. WordPress / WooCommerce cropped thumbnails
+        val wpStripped = pathname.replace(Regex("-\\d{2,4}x\\d{2,4}(\\.(?:jpe?g|png|webp|gif|avif))$", RegexOption.IGNORE_CASE), "$1")
+        if (wpStripped != pathname) addCandidate(rebuildWith(parsed, newPath = wpStripped))
+
+        // 12. Generic CDN resize query stripping
+        val resizeParams = setOf("w", "width", "h", "height", "sz", "size", "resize", "fit", "crop", "dpr", "maxwidth", "maxheight", "maxw", "maxh", "imwidth", "imheight", "wid", "hei", "sw", "sh")
+        val toStrip = HashSet<String>()
+        for (p in parsed.queryParameterNames) {
+            if (resizeParams.contains(p)) toStrip.add(p)
+        }
+        val qRaw = parsed.getQueryParameter("q") ?: parsed.getQueryParameter("quality")
+        val qVal = qRaw?.toIntOrNull()
+        if (qVal != null && qVal in 1..94) {
+            toStrip.add("q")
+            toStrip.add("quality")
+        }
+        val autoParam = parsed.getQueryParameter("auto")
+        if (autoParam == "format" || autoParam == "compress") {
+            toStrip.add("auto")
+        }
+        val knownCdn = Regex("(?:^|\\.)(?:unsplash\\.com|imgix\\.net|cloudinary\\.com|shopify\\.com|shopifycdn\\.com|wp\\.com|fastly\\.net|akamaihd\\.net|cloudfront\\.net|wixstatic\\.com|ctfassets\\.net|sanity\\.io|storyblok\\.com|contentful\\.com|prismic\\.io|squarespace-cdn\\.com|bigcommerce\\.com|etsystatic\\.com|ebayimg\\.com|flixcart\\.com|alicdn\\.com|lazcdn\\.com|daraz\\.\\w+|slatic\\.net|pinimg\\.com|twimg\\.com|googleusercontent\\.com|ggpht\\.com|blogspot\\.com|fbcdn\\.net|cdninstagram\\.com|scene7\\.com|nike\\.com|adidas\\.com|zara\\.net|hm\\.com)$", RegexOption.IGNORE_CASE).containsMatchIn(host)
+        if (toStrip.isNotEmpty() && (knownCdn || Regex("\\.(?:jpe?g|png|webp|gif|avif)$", RegexOption.IGNORE_CASE).containsMatchIn(pathname))) {
+            addCandidate(rebuildWith(parsed, stripParams = toStrip))
+        }
+
+        // Jetpack i0-i3.wp.com proxy
+        if (Regex("^i[0-3]\\.wp\\.com$", RegexOption.IGNORE_CASE).matches(host)) {
+            val originPath = pathname.trimStart('/')
+            if (originPath.contains(".")) addCandidate("https://$originPath")
+        }
+
+        return candidates
+    }
+
+    private fun upgradeToBestHdCandidate(rawUrl: String, extraHeaders: Map<String, String>): String {
+        val candidates = getHdCandidateUrls(rawUrl)
+        if (candidates.isEmpty()) return rawUrl
+
+        val probeHeaders = LinkedHashMap<String, String>(extraHeaders)
+        probeHeaders["Range"] = "bytes=0-65535"
+
+        var origSize = -1L
+        var origAnimated = false
+        var origIsImage = false
+        try {
+            val origSafe = SecurityUtils.openSafeConnectionWithRedirects(
+                rawUrl,
+                acceptHeader = "*/*",
+                timeoutMs = 8000,
+                extraHeaders = probeHeaders
+            )
+            if (origSafe.statusCode in 200..299 || origSafe.statusCode == 206) {
+                val conn = origSafe.connection
+                val contentRange = conn.getHeaderField("Content-Range") ?: ""
+                val totalFromRange = Regex("/(\\d+)$").find(contentRange)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                origSize = totalFromRange ?: conn.contentLengthLong
+                val origMime = (conn.contentType ?: "").substringBefore(';').trim().lowercase()
+                val origExt = origSafe.finalUrl.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+                val head = LocalApiHandler.readUpToBytes(conn.inputStream, 64 * 1024)
+                origIsImage = origMime.startsWith("image/")
+                origAnimated = origIsImage && LocalApiHandler.analyzeMediaBytes(head, origMime, origExt).isAnimated
+            }
+            origSafe.connection.disconnect()
+        } catch (_: Exception) {
+            // Keep origSize = -1L and safely probe candidates below
+        }
+
+        var bestUrl = rawUrl
+        var bestSize = origSize
+        var bestAnimated = origAnimated
+        var bestIsImage = origIsImage
+
+        for (cand in candidates.take(5)) {
+            try {
+                val candSafe = SecurityUtils.openSafeConnectionWithRedirects(
+                    cand,
+                    acceptHeader = "*/*",
+                    timeoutMs = 8000,
+                    extraHeaders = probeHeaders
+                )
+                val conn = candSafe.connection
+                val code = candSafe.statusCode
+                val cMime = (conn.contentType ?: "").substringBefore(';').trim().lowercase()
+                val contentRange = conn.getHeaderField("Content-Range") ?: ""
+                val totalFromRange = Regex("/(\\d+)$").find(contentRange)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                val cLen = totalFromRange ?: conn.contentLengthLong
+                val head = if (code in 200..299 || code == 206) {
+                    LocalApiHandler.readUpToBytes(conn.inputStream, 64 * 1024)
+                } else {
+                    ByteArray(0)
+                }
+                conn.disconnect()
+
+                if ((code !in 200..299 && code != 206) || !cMime.startsWith("image/")) continue
+
+                val cExt = candSafe.finalUrl.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+                val cAnimated = LocalApiHandler.analyzeMediaBytes(head, cMime, cExt).isAnimated
+
+                // Animated image ALWAYS beats a static poster OR a frame-preview video (_play.mp4)
+                val isBetter = when {
+                    cAnimated && (!bestAnimated || !bestIsImage) -> true
+                    !cAnimated && bestAnimated && bestIsImage -> false
+                    cLen > 0L && bestSize > 0L -> cLen > (bestSize * 1.1).toLong()
+                    cLen > 0L && bestSize <= 0L -> true
+                    else -> false
+                }
+                if (isBetter) {
+                    bestUrl = candSafe.finalUrl
+                    bestSize = cLen
+                    bestAnimated = cAnimated
+                    bestIsImage = true
+                }
+            } catch (_: Exception) {
+                // Skip unreachable candidates and continue
+            }
+        }
+        return bestUrl
     }
 
     private fun dispatchJs(script: String) {

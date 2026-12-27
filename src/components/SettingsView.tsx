@@ -1,20 +1,92 @@
 import React, { useState } from 'react';
-import { Check, Copy, Lock, Monitor, Moon, ShieldCheck, Smartphone, Sun } from 'lucide-react';
+import { Check, Copy, KeyRound, Lock, Monitor, Moon, ShieldCheck, Smartphone, Sun } from 'lucide-react';
 import type { AppSettings } from '../types/browser';
 import {
   ANDROID_KOTLIN_BRIDGE_SNIPPET,
   getAndroidEnvironmentSummary,
 } from '../services/androidBridge';
+import {
+  changeCreatorPasscode,
+  changeLockPasscode,
+  isAppLockDisabled,
+  type LockMode,
+} from '../services/privateAuth';
 
 interface SettingsViewProps {
   settings: AppSettings;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onLockApp?: () => void;
+  lockMode?: LockMode;
+  onLockNow?: () => void | Promise<void>;
+  onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
-export function SettingsView({ settings, onUpdateSettings, onLockApp }: SettingsViewProps) {
+export function SettingsView({
+  settings,
+  onUpdateSettings,
+  lockMode = 'claimed',
+  onLockNow,
+  onNotify,
+}: SettingsViewProps) {
   const [copiedCode, setCopiedCode] = useState(false);
+  const [currentPasscode, setCurrentPasscode] = useState('');
+  const [newPasscode, setNewPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [passcodeSaving, setPasscodeSaving] = useState(false);
+  const [passcodeMsg, setPasscodeMsg] = useState<{ text: string; tone: 'error' | 'success' } | null>(null);
+  const [newCreatorPasscode, setNewCreatorPasscode] = useState('');
+  const [confirmCreatorPasscode, setConfirmCreatorPasscode] = useState('');
+  const [creatorSaving, setCreatorSaving] = useState(false);
+  const [creatorMsg, setCreatorMsg] = useState<{ text: string; tone: 'error' | 'success' } | null>(null);
   const androidEnv = getAndroidEnvironmentSummary();
+
+  const handleChangePasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasscodeMsg(null);
+    if (!currentPasscode.trim() || newPasscode.trim().length < 4) {
+      setPasscodeMsg({ text: 'Current passcode and a new passcode (min 4 chars) are required.', tone: 'error' });
+      return;
+    }
+    if (newPasscode.trim() !== confirmPasscode.trim()) {
+      setPasscodeMsg({ text: 'New passcodes do not match.', tone: 'error' });
+      return;
+    }
+    setPasscodeSaving(true);
+    const res = await changeLockPasscode(currentPasscode.trim(), newPasscode.trim());
+    setPasscodeSaving(false);
+    if (!res.ok) {
+      setPasscodeMsg({ text: res.error || 'Could not update passcode.', tone: 'error' });
+      return;
+    }
+    setCurrentPasscode('');
+    setNewPasscode('');
+    setConfirmPasscode('');
+    setPasscodeMsg({ text: 'Passcode updated successfully.', tone: 'success' });
+    onNotify?.('Lock passcode updated', 'success');
+  };
+
+  const handleChangeCreatorPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatorMsg(null);
+    if (newCreatorPasscode.trim().length < 4) {
+      setCreatorMsg({ text: 'New creator passcode must be at least 4 characters.', tone: 'error' });
+      return;
+    }
+    if (newCreatorPasscode.trim() !== confirmCreatorPasscode.trim()) {
+      setCreatorMsg({ text: 'Creator passcodes do not match.', tone: 'error' });
+      return;
+    }
+    setCreatorSaving(true);
+    const res = await changeCreatorPasscode(newCreatorPasscode.trim());
+    setCreatorSaving(false);
+    if (!res.ok) {
+      setCreatorMsg({ text: res.error || 'Could not update creator passcode.', tone: 'error' });
+      return;
+    }
+    setNewCreatorPasscode('');
+    setConfirmCreatorPasscode('');
+    setCreatorMsg({ text: 'Creator passcode updated. Active creator sessions signed out.', tone: 'success' });
+    onNotify?.('Creator passcode updated', 'success');
+  };
 
   const handleCopySnippet = async () => {
     try {
@@ -34,6 +106,134 @@ export function SettingsView({ settings, onUpdateSettings, onLockApp }: Settings
           Configure appearance, default browsing mode, security policies, and Android native integration.
         </p>
       </div>
+
+      {/* App Lock System (hidden in lock-free Android APK builds) */}
+      {!isAppLockDisabled() && (
+      <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200/70 dark:border-blue-900 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">App Lock System</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {lockMode === 'env'
+                  ? 'Active and managed by the server APP_LOCK_PASSCODE secret.'
+                  : 'Active with server-side scrypt passcode protection.'}
+              </p>
+            </div>
+          </div>
+          {onLockNow && (
+            <button
+              type="button"
+              onClick={() => void onLockNow()}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Lock App Now</span>
+            </button>
+          )}
+        </div>
+
+        {lockMode !== 'env' && (
+          <form onSubmit={handleChangePasscode} className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <KeyRound className="w-3.5 h-3.5 text-slate-500" />
+              <span>Change Lock Passcode</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="password"
+                value={currentPasscode}
+                onChange={(e) => setCurrentPasscode(e.target.value)}
+                autoComplete="current-password"
+                placeholder="Current passcode"
+                className="min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+              <input
+                type="password"
+                value={newPasscode}
+                onChange={(e) => setNewPasscode(e.target.value)}
+                autoComplete="new-password"
+                placeholder="New passcode (min 4)"
+                className="min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+              <input
+                type="password"
+                value={confirmPasscode}
+                onChange={(e) => setConfirmPasscode(e.target.value)}
+                autoComplete="new-password"
+                placeholder="Confirm new passcode"
+                className="min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs">
+                {passcodeMsg && (
+                  <span className={passcodeMsg.tone === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                    {passcodeMsg.text}
+                  </span>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={passcodeSaving}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+              >
+                {passcodeSaving ? 'Updating...' : 'Update Passcode'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <form onSubmit={handleChangeCreatorPasscode} className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <KeyRound className="w-3.5 h-3.5 text-sky-500" />
+              <span>Change Studio-Only Creator Passcode</span>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Creator passcode unlocks only Animation Studio, SVGA Studio (file upload), and SVGA Checker (file upload) with no browser, search, or URL tools. Can also be overridden via <code className="font-mono">APP_CREATOR_PASSCODE</code> in Secrets.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <input
+              type="password"
+              value={newCreatorPasscode}
+              onChange={(e) => setNewCreatorPasscode(e.target.value)}
+              autoComplete="new-password"
+              placeholder="New creator passcode (min 4)"
+              className="min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+            />
+            <input
+              type="password"
+              value={confirmCreatorPasscode}
+              onChange={(e) => setConfirmCreatorPasscode(e.target.value)}
+              autoComplete="new-password"
+              placeholder="Confirm new creator passcode"
+              className="min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs">
+              {creatorMsg && (
+                <span className={creatorMsg.tone === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                  {creatorMsg.text}
+                </span>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={creatorSaving}
+              className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+            >
+              {creatorSaving ? 'Updating...' : 'Update Creator Passcode'}
+            </button>
+          </div>
+        </form>
+      </section>
+      )}
 
       {/* Appearance */}
       <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-4">
@@ -188,28 +388,6 @@ export function SettingsView({ settings, onUpdateSettings, onLockApp }: Settings
           <li>Websites using <code className="font-mono">X-Frame-Options</code>, CSP <code className="font-mono">frame-ancestors</code>, authentication, DRM, or access controls are respected without bypass.</li>
         </ul>
       </section>
-      {/* Private Device Lock */}
-      {onLockApp && (
-        <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <span>Private App Lock</span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Each device stays unlocked for 24 hours after login, then requires the passcode again. Tap Lock App Now to lock immediately.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onLockApp}
-            className="min-h-[42px] px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/50 text-xs font-semibold text-rose-700 dark:text-rose-300 inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Lock App Now</span>
-          </button>
-        </section>
-      )}
     </div>
   );
 }

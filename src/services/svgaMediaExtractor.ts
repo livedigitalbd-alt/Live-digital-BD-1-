@@ -1,4 +1,3 @@
-import { authFetch } from './privateAuth';
 import {
   encodeSvga20Binary,
   isValidSvgaBytes,
@@ -7,6 +6,8 @@ import {
   type ParsedSvgaMovie,
   type SvgaEncodeAudioInput,
 } from './svgaEncoder';
+import { authFetch } from './privateAuth';
+import { extractAndEncodeMp3InBrowser } from './clientMp3Encoder';
 
 export type SvgaSizePreset =
   | 'original'
@@ -30,6 +31,7 @@ export interface SvgaConversionConfig {
   qualityPreset?: SvgaQualityPreset;
   frameFormat?: SvgaFrameFormat;
   includeAudio?: boolean;
+  customAudioBlob?: Blob;
   maxDimension?: number;
   maxFrames?: number;
   referer?: string;
@@ -741,76 +743,80 @@ export async function convertBlobToSvga(
 
   const mime = (blob.type || '').split(';')[0].trim().toLowerCase();
 
-  // 2. Video blob: try fast single-pass native server converter first (parallel frames + exact MP3 audio)
+  // 2. Video blob: try fast single-pass native server converter first (skip raw POST when >24 MB to avoid proxy 413 limits)
   if (mime.startsWith('video/') || /\.(mp4|webm|mov|ogv|m4v|mkv)$/i.test(config.filename)) {
     let serverFallbackError: string | undefined;
-    try {
-      config.onProgress?.(20, 'Fast encoding frames & MP3 audio...');
-      const extMatch = config.filename.match(/\.([a-z0-9]+)$/i);
-      const ext = extMatch?.[1]?.toLowerCase() || 'mp4';
-      const qs = new URLSearchParams({
-        ext,
-        fps: String(targetFps),
-        sizePreset: opts.sizePreset,
-        fitMode: opts.fitMode,
-        qualityPreset: opts.qualityPreset,
-        frameFormat: opts.frameFormat,
-        includeAudio: String(opts.includeAudio),
-      });
-      if (opts.sizePreset === 'custom') {
-        if (opts.targetWidth) qs.set('targetWidth', String(opts.targetWidth));
-        if (opts.targetHeight) qs.set('targetHeight', String(opts.targetHeight));
-      }
-      const contentTypeHeader =
-        mime.startsWith('video/') || mime === 'application/mp4' || mime === 'application/x-matroska'
-          ? mime
-          : 'application/octet-stream';
-
-      const srvRes = await authFetch(`/api/svga/convert-video?${qs.toString()}`, {
-        method: 'POST',
-        headers: { 'Content-Type': contentTypeHeader },
-        body: blob,
-      });
-
-      if (srvRes.ok && (srvRes.headers.get('Content-Type') || '').includes('application/x-svga')) {
-        config.onProgress?.(85, 'Reading verified SVGA 2.0 binary...');
-        const svgaBytes = new Uint8Array(await srvRes.arrayBuffer());
-        const movie = parseSvgaBinary(svgaBytes);
-        const audioIncluded = srvRes.headers.get('X-Svga-Has-Audio') === 'true' || movie.audioKeys.length > 0;
-        const audioDurationMs = Number(srvRes.headers.get('X-Svga-Audio-Duration-Ms') || '0') || undefined;
-        const audioByteLength = Number(srvRes.headers.get('X-Svga-Audio-Bytes') || '0') || undefined;
-        const summaryRaw = srvRes.headers.get('X-Svga-Summary');
-        const audioNoteRaw = srvRes.headers.get('X-Svga-Audio-Note');
-        config.onProgress?.(100, 'SVGA ready.');
-        return {
-          filename: outFilename,
-          svgaBytes,
-          movie,
-          sourceKind: 'video',
-          wasPassthrough: false,
-          compressionSummary: summaryRaw ? decodeURIComponent(summaryRaw) : 'Fast optimized SVGA 2.0',
-          audioIncluded,
-          audioDurationMs,
-          audioByteLength,
-          audioNote: audioNoteRaw ? decodeURIComponent(audioNoteRaw) : undefined,
-        };
-      }
+    const canTryRawServerPost = !config.customAudioBlob && blob.size <= 24 * 1024 * 1024;
+    if (canTryRawServerPost) {
       try {
-        const errBody = (await srvRes.json()) as { error?: string };
-        serverFallbackError = errBody?.error || `Server converter returned HTTP ${srvRes.status}`;
-      } catch {
-        serverFallbackError = `Server converter returned HTTP ${srvRes.status}`;
+        config.onProgress?.(20, 'Fast encoding frames & MP3 audio...');
+        const extMatch = config.filename.match(/\.([a-z0-9]+)$/i);
+        const ext = extMatch?.[1]?.toLowerCase() || 'mp4';
+        const qs = new URLSearchParams({
+          ext,
+          fps: String(targetFps),
+          sizePreset: opts.sizePreset,
+          fitMode: opts.fitMode,
+          qualityPreset: opts.qualityPreset,
+          frameFormat: opts.frameFormat,
+          includeAudio: String(opts.includeAudio),
+        });
+        if (opts.sizePreset === 'custom') {
+          if (opts.targetWidth) qs.set('targetWidth', String(opts.targetWidth));
+          if (opts.targetHeight) qs.set('targetHeight', String(opts.targetHeight));
+        }
+        const contentTypeHeader =
+          mime.startsWith('video/') || mime === 'application/mp4' || mime === 'application/x-matroska'
+            ? mime
+            : 'application/octet-stream';
+
+        const srvRes = await authFetch(`/api/svga/convert-video?${qs.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': contentTypeHeader },
+          body: blob,
+        });
+
+        if (srvRes.ok && (srvRes.headers.get('Content-Type') || '').includes('application/x-svga')) {
+          config.onProgress?.(85, 'Reading verified SVGA 2.0 binary...');
+          const svgaBytes = new Uint8Array(await srvRes.arrayBuffer());
+          const movie = parseSvgaBinary(svgaBytes);
+          const audioIncluded = srvRes.headers.get('X-Svga-Has-Audio') === 'true' || movie.audioKeys.length > 0;
+          const audioDurationMs = Number(srvRes.headers.get('X-Svga-Audio-Duration-Ms') || '0') || undefined;
+          const audioByteLength = Number(srvRes.headers.get('X-Svga-Audio-Bytes') || '0') || undefined;
+          const summaryRaw = srvRes.headers.get('X-Svga-Summary');
+          const audioNoteRaw = srvRes.headers.get('X-Svga-Audio-Note');
+          config.onProgress?.(100, 'SVGA ready.');
+          return {
+            filename: outFilename,
+            svgaBytes,
+            movie,
+            sourceKind: 'video',
+            wasPassthrough: false,
+            compressionSummary: summaryRaw ? decodeURIComponent(summaryRaw) : 'Fast optimized SVGA 2.0',
+            audioIncluded,
+            audioDurationMs,
+            audioByteLength,
+            audioNote: audioNoteRaw ? decodeURIComponent(audioNoteRaw) : undefined,
+          };
+        }
+        try {
+          const errBody = (await srvRes.json()) as { error?: string };
+          serverFallbackError = errBody?.error || `Server converter returned HTTP ${srvRes.status}`;
+        } catch {
+          serverFallbackError = `Server converter returned HTTP ${srvRes.status}`;
+        }
+      } catch (err) {
+        serverFallbackError = err instanceof Error ? err.message : 'Server converter unavailable';
+        // Fall back gracefully to browser-side conversion (e.g. offline Android WebView or published proxy)
       }
-    } catch (err) {
-      serverFallbackError = err instanceof Error ? err.message : 'Server converter unavailable';
-      // Fall back gracefully to browser-side conversion (e.g. offline Android WebView)
     }
 
     const objectUrl = URL.createObjectURL(blob);
     try {
-      const audioPromise = opts.includeAudio
-        ? extractVideoAudioFromBlob(blob, config.filename, opts.qualityPreset)
-        : Promise.resolve({ none: true as const, note: 'Audio disabled by user' });
+      const audioPromise =
+        opts.includeAudio && !config.customAudioBlob && blob.size <= 24 * 1024 * 1024
+          ? extractVideoAudioFromBlob(blob, config.filename, opts.qualityPreset)
+          : Promise.resolve({ none: true as const, note: 'Using local audio encoder' });
 
       const extracted = await extractVideoFrames(objectUrl, opts, targetFps, config.onProgress);
 
@@ -829,12 +835,48 @@ export async function convertBlobToSvga(
       const svgaDurationMs = Math.max(100, Math.round((extracted.frames.length / Math.max(1, alignedFps)) * 1000));
 
       if (opts.includeAudio) {
-        config.onProgress?.(78, 'Extracting MP3 audio track...');
-        const audioRes = await audioPromise;
-        if ('mp3Bytes' in audioRes) {
+        config.onProgress?.(78, 'Extracting & encoding MP3 audio...');
+        const targetBitrate = opts.qualityPreset === 'compact' ? 64 : opts.qualityPreset === 'high' ? 128 : 96;
+        let finalMp3: { mp3Bytes: Uint8Array; durationMs: number } | null = null;
+        let failureNote: string | undefined;
+
+        if (config.customAudioBlob) {
+          const clientRes = await extractAndEncodeMp3InBrowser(config.customAudioBlob, {
+            maxDurationSec: svgaDurationMs / 1000,
+            bitrateKbps: targetBitrate,
+            fadeOut: true,
+          });
+          if (clientRes) {
+            finalMp3 = { mp3Bytes: clientRes.mp3Bytes, durationMs: clientRes.durationMs };
+          } else {
+            failureNote = 'Selected custom audio file could not be decoded as MP3.';
+          }
+        } else {
+          const audioRes = await audioPromise;
+          if ('mp3Bytes' in audioRes) {
+            finalMp3 = { mp3Bytes: audioRes.mp3Bytes, durationMs: audioRes.durationMs };
+          } else {
+            // Guaranteed client-side pure-JS MP3 fallback when server ffmpeg is unavailable/fails
+            config.onProgress?.(81, 'Encoding MP3 audio locally in browser...');
+            const localRes = await extractAndEncodeMp3InBrowser(blob, {
+              maxDurationSec: svgaDurationMs / 1000,
+              bitrateKbps: targetBitrate,
+              fadeOut: true,
+            });
+            if (localRes) {
+              finalMp3 = { mp3Bytes: localRes.mp3Bytes, durationMs: localRes.durationMs };
+            } else {
+              failureNote = serverFallbackError
+                ? `${audioRes.note} (${serverFallbackError})`
+                : audioRes.note;
+            }
+          }
+        }
+
+        if (finalMp3) {
           audioIncluded = true;
-          audioByteLength = audioRes.mp3Bytes.byteLength;
-          const rawAudioMs = audioRes.durationMs || Math.round(extracted.durationSec * 1000);
+          audioByteLength = finalMp3.mp3Bytes.byteLength;
+          const rawAudioMs = finalMp3.durationMs || Math.round(extracted.durationSec * 1000);
           audioDurationMs = Math.min(Math.max(100, rawAudioMs), svgaDurationMs);
           const audioEndFrame = Math.max(
             1,
@@ -843,7 +885,7 @@ export async function convertBlobToSvga(
           audios = [
             {
               key: 'audio_0',
-              mp3Bytes: audioRes.mp3Bytes,
+              mp3Bytes: finalMp3.mp3Bytes,
               startFrame: 0,
               endFrame: audioEndFrame,
               startTime: 0,
@@ -852,7 +894,7 @@ export async function convertBlobToSvga(
           ];
           audioSummary = `MP3 audio (${(audioDurationMs / 1000).toFixed(1)}s)`;
         } else {
-          audioNote = serverFallbackError ? `${audioRes.note} (Fallback: ${serverFallbackError})` : audioRes.note;
+          audioNote = failureNote || 'No audio track found in source media';
         }
       }
 

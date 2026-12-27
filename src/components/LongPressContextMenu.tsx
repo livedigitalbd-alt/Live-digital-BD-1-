@@ -318,24 +318,6 @@ export function LongPressContextMenu({
                 </button>
               )}
 
-              {target.image.companionVideoUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDownloadDirectFile(
-                      target.image.companionVideoUrl!,
-                      target.image.companionVideoFilename || 'video.mp4',
-                      target.image.companionVideoMimeType
-                    );
-                    onClose();
-                  }}
-                  className="w-full min-h-[44px] px-3 py-2.5 flex items-center gap-3 rounded-xl text-left text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
-                >
-                  <Film className="w-4 h-4 shrink-0" />
-                  <span>Download Video</span>
-                </button>
-              )}
-
               {onDownloadAsSvga && (
                 <button
                   type="button"
@@ -344,8 +326,6 @@ export function LongPressContextMenu({
                       url: target.image.url,
                       filename: target.image.filename,
                       mimeType: target.image.mimeType,
-                      companionVideoUrl: target.image.companionVideoUrl,
-                      companionVideoMimeType: target.image.companionVideoMimeType,
                       isAnimated: target.image.isAnimated,
                     });
                     onClose();
@@ -493,7 +473,7 @@ export function LongPressContextMenu({
                   className="w-full min-h-[44px] px-3 py-2.5 flex items-center gap-3 rounded-xl text-left text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <Download className="w-4 h-4 shrink-0" />
-                  <span>Download Original Image (Static Poster)</span>
+                  <span>Download Poster Image (Static)</span>
                 </button>
               )}
 

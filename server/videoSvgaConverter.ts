@@ -10,7 +10,7 @@ import {
   verifySvgaIntegrity,
   type SvgaEncodeAudioInput,
 } from '../src/services/svgaEncoder.ts';
-import { getFfmpegBin, getFfprobeBin } from './ffmpegBin.ts';
+import { getFfmpegBin, probeMedia } from './ffmpegBin.ts';
 import { safeFetchWithRedirects, validatePublicUrl } from './security.ts';
 
 const execFileAsync = promisify(execFile);
@@ -104,7 +104,7 @@ function resolveQualityProfile(preset: VideoSvgaQualityPreset | undefined) {
     case 'compact':
       return {
         maxDim: 540,
-        maxFrames: 28,
+        maxFrames: 60,
         jpegQ: 7, // crisp compact HD
         audioBitrateKbps: 64,
         pngColors: 192,
@@ -112,7 +112,7 @@ function resolveQualityProfile(preset: VideoSvgaQualityPreset | undefined) {
     case 'high':
       return {
         maxDim: 1080,
-        maxFrames: 54,
+        maxFrames: 120,
         jpegQ: 2, // near-lossless Ultra HD
         audioBitrateKbps: 128,
         pngColors: 256,
@@ -121,7 +121,7 @@ function resolveQualityProfile(preset: VideoSvgaQualityPreset | undefined) {
     default:
       return {
         maxDim: 720,
-        maxFrames: 36,
+        maxFrames: 90,
         jpegQ: 4, // crystal-clear HD (no pixelation)
         audioBitrateKbps: 96,
         pngColors: 256,
@@ -183,37 +183,7 @@ interface ProbeMediaInfo {
 }
 
 async function probeVideoFile(inputPath: string): Promise<ProbeMediaInfo> {
-  const { stdout } = await execFileAsync(
-    getFfprobeBin(),
-    [
-      '-v',
-      'error',
-      '-show_streams',
-      '-show_format',
-      '-of',
-      'json',
-      inputPath,
-    ],
-    {
-      timeout: 15_000,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-    }
-  );
-
-  const parsed = JSON.parse(stdout || '{}') as {
-    streams?: Array<{
-      codec_type?: string;
-      width?: number;
-      height?: number;
-      duration?: string;
-      pix_fmt?: string;
-      tags?: { rotate?: string | number };
-      side_data_list?: Array<{ rotation?: string | number }>;
-    }>;
-    format?: { duration?: string };
-  };
-
+  const parsed = await probeMedia(inputPath, 15_000);
   const streams = parsed.streams || [];
   const vStream = streams.find((s) => s.codec_type === 'video');
   const aStream = streams.find((s) => s.codec_type === 'audio');
@@ -254,24 +224,9 @@ async function probeVideoFile(inputPath: string): Promise<ProbeMediaInfo> {
 }
 
 async function probeAudioDurationSec(inputPath: string): Promise<number> {
-  const { stdout } = await execFileAsync(
-    getFfprobeBin(),
-    [
-      '-v',
-      'error',
-      '-show_entries',
-      'format=duration',
-      '-of',
-      'csv=p=0',
-      inputPath,
-    ],
-    {
-      timeout: 10_000,
-      maxBuffer: 64 * 1024,
-      windowsHide: true,
-    }
-  );
-  return parsePositiveDuration(stdout);
+  const parsed = await probeMedia(inputPath, 10_000);
+  const aStream = parsed.streams.find((s) => s.codec_type === 'audio');
+  return parsePositiveDuration(aStream?.duration, parsed.format?.duration);
 }
 
 function buildPaletteScaleFilter(width: number, height: number): string {
@@ -543,10 +498,6 @@ export async function convertVideoBufferToSvga(
           framePattern,
         ];
 
-    const audioFadeOut =
-      effectiveDuration > 0.35
-        ? `afade=t=out:st=${Math.max(0, effectiveDuration - 0.045).toFixed(3)}:d=0.045`
-        : '';
     let audioExtractError: string | null = null;
     const audioTask =
       includeAudio && probe.hasAudio
@@ -570,7 +521,6 @@ export async function convertVideoBufferToSvga(
               '2',
               '-ar',
               '44100',
-              ...(audioFadeOut ? ['-af', audioFadeOut] : []),
               '-c:a',
               'libmp3lame',
               '-b:a',
@@ -580,7 +530,7 @@ export async function convertVideoBufferToSvga(
               '-write_id3v1',
               '0',
               '-id3v2_version',
-              '3',
+              '0',
               '-f',
               'mp3',
               audioOutPath,
@@ -713,7 +663,7 @@ export async function convertVideoBufferToSvga(
                 '-write_id3v1',
                 '0',
                 '-id3v2_version',
-                '3',
+                '0',
                 '-f',
                 'mp3',
                 trimmedAudioPath,

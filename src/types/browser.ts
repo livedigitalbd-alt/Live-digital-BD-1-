@@ -1,6 +1,6 @@
 export type ViewMode = 'embedded' | 'reader' | 'media';
 
-export type WorkspaceTab = 'browser' | 'svga' | 'svga-check' | 'downloads' | 'history' | 'settings';
+export type WorkspaceTab = 'browser' | 'extractor' | 'studio' | 'hd-studio' | 'svga' | 'svga-check' | 'downloads' | 'history' | 'settings';
 
 export type FileCategory = 'image' | 'video' | 'audio' | 'document' | 'archive' | 'other';
 

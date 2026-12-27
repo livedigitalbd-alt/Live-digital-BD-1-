@@ -53,7 +53,7 @@ export function SvgaExportModal({ target, onClose, onSaveSvga }: SvgaExportModal
     setQualityPreset('balanced');
     setFrameFormat('auto');
     setIncludeAudio(true);
-    setUseCompanionVideo(Boolean(target.companionVideoUrl && !target.isAnimated));
+    setUseCompanionVideo(false);
     setConverting(false);
     setProgress(0);
     setStage('');
